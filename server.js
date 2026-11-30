@@ -1834,6 +1834,15 @@ app.get('/api/shopee/catalog/models',mustLogin,async(req,res)=>{
   }
 });
 
+(await import('./imagesLiteBridge.cjs')).default.install(app,{kind:'shopee',authorize:req=>Boolean(envText('APP_PASSWORD')&&req.session?.appAuth),identity:async req=>String((await getValidAuth(req)).auth.shopId),data:async(req,owner)=>{
+ const {auth,cfg}=await getValidAuth(req);if(String(auth.shopId)!==owner)throw Error('Conta alterada');
+ const offset=Number(req.query.offset||0);if(!Number.isInteger(offset)||offset<0||offset>10000)throw Error('Página inválida');
+ const list=await callShopeeShopApi(cfg,{path:'/api/v2/product/get_item_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{offset,page_size:50,item_status:'NORMAL'}});
+ if(list.error||!Array.isArray(list.response?.item))throw Error('Lista indisponível');
+ const ids=list.response.item.map(x=>String(x.item_id));const info=await readBaseInfoBatches(cfg,auth,ids);
+ if(info.size!==ids.length)throw Error('Consulta de imagens incompleta');
+ return {rows:[...info.values()].map(x=>({id:String(x.item_id),sku:String(x.item_sku||''),title:x.item_name,hasModel:x.has_model,images:x.image?.image_url_list||[]})),next:list.response.has_next_page?Number(list.response.next_offset??offset+50):null};
+}});
 app.get('/api/shopee/products',mustLogin,async(req,res)=>{
   try{
     const {auth,cfg}=await getValidAuth(req);
