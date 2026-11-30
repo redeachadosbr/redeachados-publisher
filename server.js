@@ -1836,6 +1836,7 @@ app.get('/api/shopee/catalog/models',mustLogin,async(req,res)=>{
 
 (await import('./imagesLiteBridge.cjs')).default.install(app,{kind:'shopee',authorize:req=>Boolean(envText('APP_PASSWORD')&&req.session?.appAuth),identity:async req=>String((await getValidAuth(req)).auth.shopId),data:async(req,owner)=>{
  const {auth,cfg}=await getValidAuth(req);if(String(auth.shopId)!==owner)throw Error('Conta alterada');
+ const itemId=String(req.query.item_id||'');if(itemId){if(!/^[1-9]\d{0,17}$/.test(itemId))throw Error('Item inválido');const items=await readBaseInfoBatches(cfg,auth,[itemId]);const x=items.get(itemId);if(!x)throw Error('Item ausente');return {rows:[{id:String(x.item_id),sku:String(x.item_sku||''),title:x.item_name,hasModel:x.has_model,images:x.image?.image_url_list||[]}],next:null};}
  const offset=Number(req.query.offset||0);if(!Number.isInteger(offset)||offset<0||offset>10000)throw Error('Página inválida');
  const list=await callShopeeShopApi(cfg,{path:'/api/v2/product/get_item_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{offset,page_size:50,item_status:'NORMAL'}});
  if(list.error||!Array.isArray(list.response?.item))throw Error('Lista indisponível');
