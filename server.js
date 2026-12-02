@@ -180,11 +180,6 @@ function mustLogin(req,res,next){
 
 app.use(express.json({limit:'6mb'}));
 app.use(express.urlencoded({extended:true}));
-app.use(session({
-  store:createShopeeSessionStore(),
-  secret:stateSecret(),resave:false,saveUninitialized:false,proxy:true,
-  cookie:{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:SESSION_TTL_MS}
-}));
 app.use(express.static(path.join(__dirname,'public'),{
   setHeaders(res,filename){
     // Never reuse old bundles after a Shopee UI deploy, even if Chrome
@@ -193,6 +188,18 @@ app.use(express.static(path.join(__dirname,'public'),{
       res.setHeader('Cache-Control','no-store');
   }
 }));
+
+app.use(session({
+  store:createShopeeSessionStore(),
+  secret:stateSecret(),resave:false,saveUninitialized:false,proxy:true,
+  cookie:{httpOnly:true,sameSite:'lax',secure:process.env.NODE_ENV==='production',maxAge:SESSION_TTL_MS}
+}));
+// Session storage failures must never grant access or become an opaque HTTP 500.
+app.use((err,req,res,next)=>{
+ if(!/Armazenamento da sessão/i.test(String(err?.message||err)))return next(err);
+ res.setHeader('Cache-Control','no-store');
+ return res.status(503).json({error:'Armazenamento da sessão temporariamente indisponível. Os dados foram preservados; tente novamente após a normalização do Supabase.'});
+});
 
 // URLs próprias por setor do painel: recarregar/compartilhar não causa 404.
 // A sessão e autenticação das APIs continuam protegidas pelos mesmos middlewares.
@@ -4428,8 +4435,10 @@ app.post('/api/shopee/optimizer/execution/reconcile',mustLogin,requireWeDropAdmi
  }catch(e){res.status(409).json({ok:false,error:String(e.message||e).slice(0,280)});}
 });
 let optimizerWorkerBusy=false;
+let optimizerWorkerNextAttempt=0,optimizerWorkerFailures=0;
+const optimizerQuotaError=e=>/HTTP\s*402\b/i.test(String(e?.message||e));
 async function runOptimizerJobs(){
- if(optimizerWorkerBusy)return;
+ if(optimizerWorkerBusy||Date.now()<optimizerWorkerNextAttempt)return;
  optimizerWorkerBusy=true;
  try{
   const jobs=await pendingShopeeExecutions();
@@ -4601,6 +4610,8 @@ async function runOptimizerJobs(){
       await finishShopeeExecution(job.shop_id,job.item_id,job.model_id,job.run_id,out);
     }
    }catch(e){
+    // A provider restriction is not a failed marketplace job. Preserve its durable checkpoint.
+    if(optimizerQuotaError(e))throw e;
     const current=await readShopeeExecution(job.shop_id,job.item_id,job.model_id);
     if(current?.run_id!==job.run_id||current.state!=='running')continue;
     // Uma falha após a escrita fiscal pode ter sido aceita pela Shopee.
@@ -4628,8 +4639,14 @@ async function runOptimizerJobs(){
       lastError:String(e.message||e).slice(0,250)});
    }
   }
- }catch(e){console.warn('[Shopee optimizer] execução aguardando persistência:',String(e.message||e).slice(0,180));}
- finally{optimizerWorkerBusy=false;}
+  optimizerWorkerFailures=0;optimizerWorkerNextAttempt=0;
+ }catch(e){
+  optimizerWorkerFailures=Math.min(optimizerWorkerFailures+1,10);
+  const restricted=optimizerQuotaError(e);
+  const delay=Math.min(restricted?1800000:300000,(restricted?300000:30000)*2**(optimizerWorkerFailures-1));
+  optimizerWorkerNextAttempt=Date.now()+delay;
+  console.warn('[Shopee optimizer] execução aguardando persistência; nova tentativa em '+Math.ceil(delay/1000)+'s:',String(e.message||e).slice(0,180));
+ }finally{optimizerWorkerBusy=false;}
 }
 
 // Diagnóstico somente de PRESENÇA da configuração, sem revelar Partner ID, Key ou token.
@@ -6710,7 +6727,8 @@ app.get('/api/shopee/ads/product-campaign-performance',mustLogin,async(req,res)=
   }catch(e){res.status(400).json({error:String(e.message||e)});}
 });
 
-setInterval(()=>void runOptimizerJobs(),4000).unref();
+// Idle recovery only. Approved executions and checkpoint timers still wake immediately.
+setInterval(()=>void runOptimizerJobs(),60000).unref();
 void runOptimizerJobs();
 orderMonitor.start();
 try{wedropScheduler.start();}catch(error){console.warn('[WeDrop] Feed não iniciado:',String(error.message||error).slice(0,200));}

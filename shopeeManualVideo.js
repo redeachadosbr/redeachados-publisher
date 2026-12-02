@@ -57,6 +57,10 @@ export async function importShopeeManualVideo(shopId,itemId,modelId,sku,file,{mi
  if(!code||code.length>120)throw Error('SKU do anúncio inválida.');
  const ext=validateFile(file,mime),name=safeName(filename);
  const sha256=crypto.createHash('sha256').update(file).digest('hex');
+ // Repeated import of the same bytes for the same SKU reuses the confirmed record.
+ const existing=await getShopeeManualVideo(id.shopId,id.itemId,id.modelId,code);
+ if(existing?.sha256===sha256&&Number(existing.size_bytes)===file.length&&existing.mime_type===mime&&existing.storage_path)
+  return manualVideoPublicInfo(existing);
  const storagePath=[id.shopId,id.itemId,id.modelId,crypto.randomUUID()+'.'+ext].join('/');
  const {url,headers}=config();
  const resp=await fetch(url+'/storage/v1/object/'+VIDEO_BUCKET+'/'+storagePath,{

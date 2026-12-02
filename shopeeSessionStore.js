@@ -8,7 +8,7 @@ export class ShopeeSessionStore extends session.Store {
  constructor({url,key,secret,password='',fetchImpl=fetch,now=Date.now}){
   super();
   this.url=String(url).replace(/\/$/,'');this.key=key;this.secret=secret;this.password=password;
-  this.fetch=fetchImpl;this.now=now;
+  this.fetch=fetchImpl;this.now=now;this.restrictedUntil=0;this.quotaFailures=0;
  }
  id(sid){return crypto.createHmac('sha256',this.secret).update('shopee-session\0'+this.password+'\0'+sid).digest('hex');}
  expiry(sess){
@@ -16,6 +16,7 @@ export class ShopeeSessionStore extends session.Store {
   return new Date(Math.min(Number.isFinite(requested)?requested:this.now()+SESSION_TTL_MS,this.now()+SESSION_TTL_MS)).toISOString();
  }
  async request(query,{method='GET',body}={}){
+  if(this.now()<this.restrictedUntil)throw Error('Armazenamento da sessão retornou HTTP 402 (aguardando normalização).');
   const headers={apikey:this.key,Accept:'application/json','Content-Type':'application/json'};
   if(/^eyJ[A-Za-z0-9_-]*\./.test(this.key))headers.Authorization='Bearer '+this.key;
   if(method==='POST')headers.Prefer='resolution=merge-duplicates,return=minimal';
@@ -23,7 +24,12 @@ export class ShopeeSessionStore extends session.Store {
   try{response=await this.fetch(this.url+'/rest/v1/shopee_app_sessions'+query,{
    method,headers,...(body===undefined?{}:{body:JSON.stringify(body)}),signal:AbortSignal.timeout(12000)});}
   catch{throw Error('Armazenamento da sessão temporariamente indisponível.');}
+  if(response.status===402){
+   this.quotaFailures=Math.min(this.quotaFailures+1,4);
+   this.restrictedUntil=Math.max(this.restrictedUntil,this.now()+Math.min(1800000,300000*2**(this.quotaFailures-1)));
+  }
   if(!response.ok)throw Error('Armazenamento da sessão retornou HTTP '+response.status+'.');
+  this.quotaFailures=0;this.restrictedUntil=0;
   return method==='GET'?response.json():null;
  }
  get(sid,callback){
