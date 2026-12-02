@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {neonActive,resolvePrivateMediaUrl} from './neonRuntime.js';
 
 // Importação privada de vídeo de propriedade do lojista — NÃO envia à Shopee.
 export const VIDEO_BUCKET='shopee-optimizer-videos';
@@ -59,8 +60,12 @@ export async function importShopeeManualVideo(shopId,itemId,modelId,sku,file,{mi
  const sha256=crypto.createHash('sha256').update(file).digest('hex');
  // Repeated import of the same bytes for the same SKU reuses the confirmed record.
  const existing=await getShopeeManualVideo(id.shopId,id.itemId,id.modelId,code);
- if(existing?.sha256===sha256&&Number(existing.size_bytes)===file.length&&existing.mime_type===mime&&existing.storage_path)
-  return manualVideoPublicInfo(existing);
+ if(existing?.sha256===sha256&&Number(existing.size_bytes)===file.length&&existing.mime_type===mime&&existing.storage_path){
+  if(!neonActive())return manualVideoPublicInfo(existing);
+  const c=config(),check=await fetch(c.url+'/storage/v1/object/authenticated/'+VIDEO_BUCKET+'/'+existing.storage_path,{method:'HEAD',headers:c.headers,signal:AbortSignal.timeout(15000)});
+  if(check.ok)return manualVideoPublicInfo(existing);
+  if(check.status!==404)throw Error('Não foi possível verificar vídeo privado (HTTP '+check.status+').');
+ }
  const storagePath=[id.shopId,id.itemId,id.modelId,crypto.randomUUID()+'.'+ext].join('/');
  const {url,headers}=config();
  const resp=await fetch(url+'/storage/v1/object/'+VIDEO_BUCKET+'/'+storagePath,{
@@ -85,11 +90,10 @@ export async function signedShopeeManualVideoPreview(shopId,itemId,modelId,sku){
   method:'POST',headers:{...headers,'Content-Type':'application/json'},
   body:JSON.stringify({expiresIn:600}),signal:AbortSignal.timeout(18000)
  });
+ if(neonActive()&&resp.status===404)return null;
  if(!resp.ok)throw Error('Prévia do vídeo não disponível (HTTP '+resp.status+').');
  const body=await resp.json(),relative=String(body.signedURL||body.signedUrl||'');
- if(!relative.startsWith('/object/sign/')&&!relative.startsWith('/storage/v1/object/sign/'))
-   throw Error('O armazenamento não retornou uma URL de prévia válida.');
- return url+(relative.startsWith('/storage/v1/')?relative:'/storage/v1'+relative);
+ return resolvePrivateMediaUrl(url,relative);
 }
 export function manualVideoPublicInfo(saved){
  if(!saved)return null;

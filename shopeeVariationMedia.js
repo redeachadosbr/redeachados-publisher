@@ -1,5 +1,6 @@
 // Fotos de variações em storage PRIVADO existente. Identidade da loja permanece no backend.
 import crypto from 'node:crypto';
+import {neonActive,resolvePrivateMediaUrl} from './neonRuntime.js';
 import {imageDimensions,MAX_IMAGE_BYTES,IMAGE_BUCKET} from './shopeePreparedImages.js';
 const num=v=>{const n=Number(v);if(!Number.isSafeInteger(n)||n<1)throw Error('Identificador inválido.');return n};
 function config(){
@@ -58,10 +59,10 @@ export async function variationImagePreview(asset){
  const {url,headers}=config();
  const r=await fetch(url+'/storage/v1/object/sign/'+IMAGE_BUCKET+'/'+asset.storagePath,{
   method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({expiresIn:600}),signal:AbortSignal.timeout(18000)});
+ if(neonActive()&&r.status===404)return null;
  if(!r.ok)throw Error('Não foi possível disponibilizar a prévia da foto.');
  const json=await r.json(),relative=String(json.signedURL||json.signedUrl||'');
- if(!relative.startsWith('/object/sign/'))throw Error('Assinatura de foto inválida.');
- return url+'/storage/v1'+relative;
+ return resolvePrivateMediaUrl(url,relative);
 }
 // A revisão geral equivale à conferência de cada opção SOMENTE quando
 // posterior ao último salvamento de rascunho e das imagens associadas.

@@ -122,6 +122,8 @@ import {
   shopeeProxyStatus,getShopeeOutboundIp,diagnoseShopeeSignature
 } from './shopee.js';
 
+import {startNeonRuntime,neonActive} from './neonRuntime.js';
+await startNeonRuntime();
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR=path.join(__dirname,'data');
 const AUTH_FILE=path.join(DATA_DIR,'shopee-auth.json');
@@ -151,7 +153,8 @@ async function getValidAuth(req){
 }
 const orderMonitor=createShopeeOrderMonitor({
   getAuth:()=>getValidAuth(),
-  callApi:callShopeeShopApi
+  callApi:callShopeeShopApi,
+  ...(neonActive()?{intervalMs:600000}:{})
 });
 function stateSecret(){return envText('SESSION_SECRET')||envText('APP_PASSWORD')||'redeachados-shopee-state';}
 function createState(){
@@ -6728,7 +6731,8 @@ app.get('/api/shopee/ads/product-campaign-performance',mustLogin,async(req,res)=
 });
 
 // Idle recovery only. Approved executions and checkpoint timers still wake immediately.
-setInterval(()=>void runOptimizerJobs(),60000).unref();
+if(neonActive())setInterval(()=>void runOptimizerJobs(),600000).unref();
+else setInterval(()=>void runOptimizerJobs(),60000).unref();
 void runOptimizerJobs();
 orderMonitor.start();
 try{wedropScheduler.start();}catch(error){console.warn('[WeDrop] Feed não iniciado:',String(error.message||error).slice(0,200));}

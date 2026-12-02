@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import {neonActive,resolvePrivateMediaUrl} from './neonRuntime.js';
 export const IMAGE_BUCKET='shopee-optimizer-images';
 export const MAX_IMAGE_BYTES=10*1024*1024;
 function config(){
@@ -67,8 +68,7 @@ async function signedPreparedPreview(storagePath){
   const r=await api('/storage/v1/object/sign/'+IMAGE_BUCKET+'/'+path,{method:'POST',
    headers:{'Content-Type':'application/json'},body:JSON.stringify({expiresIn:600})});
   const data=await r.json(),relative=String(data.signedURL||data.signedUrl||'');
-  if(!relative.startsWith('/object/sign/'))throw Error('Prévia de imagem inválida.');
-  const url=config().url+'/storage/v1'+relative;
+  const url=resolvePrivateMediaUrl(config().url,relative);
   signedPreviewCache.set(path,{url,expiresAt:Date.now()+PREVIEW_TTL_MS});
   if(signedPreviewCache.size>240){
    const oldest=signedPreviewCache.keys().next().value;
@@ -85,7 +85,8 @@ export async function readPreparedImages(shop,item,model,sku,{preview=false}={})
  if(preview&&images.length){
   // A previous implementation signed each slot serially (up to 9 roundtrips).
   await Promise.all(images.map(async row=>{
-   row.previewUrl=await signedPreparedPreview(row.storage_path);
+   try{row.previewUrl=await signedPreparedPreview(row.storage_path);}
+   catch(e){if(!neonActive()||!(/HTTP 404/.test(String(e.message))))throw e;row.previewUrl=null;row.mediaUnavailable=true;}
   }));
  }
  return images;
@@ -99,7 +100,11 @@ export async function importPreparedImage({shopId,itemId,modelId,sku,slot,file,m
  // confirmed slot instead of uploading another object or clearing publication state.
  const rows=await readPreparedImages(shopId,itemId,modelId,sku);
  const existing=rows.find(row=>Number(row.slot)===position&&row.sha256===sha256);
- if(existing)return existing;
+ if(existing){
+  if(!neonActive())return existing;
+  try{await api('/storage/v1/object/authenticated/'+IMAGE_BUCKET+'/'+existing.storage_path,{method:'HEAD'});return existing;}
+  catch(e){if(!/HTTP 404/.test(String(e.message)))throw e;}
+ }
  const duplicate=rows.find(row=>Number(row.slot)!==position&&row.sha256===sha256);
  if(duplicate)throw Error('Esta foto já está na imagem '+String(duplicate.slot).padStart(2,'0')+
   '. Para movê-la à posição '+String(position).padStart(2,'0')+

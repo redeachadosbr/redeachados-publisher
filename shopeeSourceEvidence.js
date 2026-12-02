@@ -1,6 +1,7 @@
 // Private per-SKU supplier evidence: pasted text and up to four screenshots.
 // Never infer hidden text from an image; the seller must review extracted suggestions.
 import crypto from 'node:crypto';
+import {neonActive,resolvePrivateMediaUrl} from './neonRuntime.js';
 const BUCKET='shopee-optimizer-supplier-evidence';
 const MAX=4*1024*1024;
 function cfg(){
@@ -38,11 +39,11 @@ export async function readShopeeSourceEvidence(shop,item,model,sku,{preview=fals
  for(const v of shots){
   const clean={id:v.id,filename:v.filename,sha256:v.sha256};
   if(preview&&/^\d+\/\d+\/\d+\/[0-9a-f-]+\.(png|jpg)$/.test(v.path||'')){
-   const signed=await jsonApi('/storage/v1/object/sign/'+BUCKET+'/'+v.path,{
+   try{const signed=await jsonApi('/storage/v1/object/sign/'+BUCKET+'/'+v.path,{
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expiresIn:600})
    });
-   const p=String(signed.signedURL||signed.signedUrl||'');
-   if(p.startsWith('/object/sign/'))clean.previewUrl=cfg().url+'/storage/v1'+p;
+   clean.previewUrl=resolvePrivateMediaUrl(cfg().url,String(signed.signedURL||signed.signedUrl||''));}
+   catch(e){if(!neonActive()||!(/HTTP 404/.test(String(e.message))))throw e;clean.mediaUnavailable=true;}
   }
   entries.push(clean);
  }
@@ -123,8 +124,7 @@ export async function downloadShopeeEvidenceImages(shop,item,model,sku){
    method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expiresIn:90})
   });
   const signedPath=String(signed.signedURL||signed.signedUrl||'');
-  if(!signedPath.startsWith('/object/sign/'))throw Error('Não foi possível autorizar a leitura privada do print.');
-  const response=await fetch(cfg().url+'/storage/v1'+signedPath,{
+  const response=await fetch(resolvePrivateMediaUrl(cfg().url,signedPath),{
    method:'GET',redirect:'error',signal:AbortSignal.timeout(25000)
   });
   if(!response.ok)throw Error('Não foi possível ler o print privado da WeDrop (HTTP '+response.status+').');

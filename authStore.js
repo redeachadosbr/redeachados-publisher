@@ -99,6 +99,6 @@ export function createAuthStore({localFile}={}){
       if(cfg.configured)await saveRemote(auth);
       return auth;
     },
-    status(){return {backend:cfg.configured?'supabase+local-backup':'local-ephemeral',supabaseConfigured:cfg.configured};}
+    status(){return {backend:process.env.NEON_RUNTIME_MODE==='active'?'neon+local-backup':cfg.configured?'supabase+local-backup':'local-ephemeral',supabaseConfigured:cfg.configured};}
   };
 }
