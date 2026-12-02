@@ -1,5 +1,5 @@
 FROM node:20-bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl xz-utils && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg curl xz-utils ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN curl -fL --retry 2 https://github.com/PostgREST/postgrest/releases/download/v14.18/postgrest-v14.18-linux-static-x86-64.tar.xz -o /tmp/postgrest.tar.xz && echo '98de1c0be7787aea5f5e11a25f303ea0077634d6fc1000b687bfa825fd27d299  /tmp/postgrest.tar.xz' | sha256sum -c - && tar -xJf /tmp/postgrest.tar.xz -C /usr/local/bin && chmod 0755 /usr/local/bin/postgrest && rm /tmp/postgrest.tar.xz && postgrest --version
 WORKDIR /app
 COPY package*.json ./
