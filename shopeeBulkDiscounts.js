@@ -102,6 +102,11 @@ export function bulkTransientReadError(e){return /timeout|timed out|aborterror|a
 export async function bulkRetryRead(fn,{onRetry=()=>{},sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
  for(let n=1;n<=3;n++){try{return await fn();}catch(e){if(n===3||!bulkTransientReadError(e))throw e;onRetry(n+1);await sleep(n*700);}}
 }
+export function manualStockEvidence(fact,row,now=Date.now()){
+ const v=fact?.product_data?.bulkManualStock,checked=Date.parse(v?.checkedAt),catalog=Date.parse(fact?.imported_at);
+ if(!v||v.source!=='operator_confirmation'||!Number.isInteger(v.quantity)||v.quantity<=0||!Number.isFinite(checked)||!Number.isFinite(catalog)||checked<catalog||checked>now||now-checked>=2*3600000||Date.parse(v.catalogAt)!==catalog||v.ean!==row.supplierEan||!Number.isFinite(Number(v.unitCost))||cents(v.unitCost)!==cents(row.cost)||!str(v.evidence))return null;
+ return {quantity:v.quantity,checkedAt:v.checkedAt,catalogAt:v.catalogAt};
+}
 export function bulkFailureSolution(message,uncertain=false){
  const m=folded(message);
  if(/model_not_in_promotion/.test(m))return {code:'verify_campaign',text:'A variação ainda não integra a promoção. Conferir a campanha e usar a operação de inclusão, não atualização. Nunca excluir as cores já publicadas.'};
@@ -111,6 +116,7 @@ export function bulkFailureSolution(message,uncertain=false){
  if(/vinculos candidatos/.test(m))return {code:'revalidate',text:'A consulta à Shopee falhou em um ou mais anúncios candidatos. Revalidar a leitura do SKU; nenhuma publicação foi enviada.'};
  if(/previa mudou|previa expirada|autorizacao invalida|alteracao ja em curso/.test(m))return {code:'revalidate',text:'Revalidar com os dados atuais e executar somente os SKUs ainda pendentes. Os descontos já confirmados não serão reenviados.'};
  if(/catalogo wedrop antigo|custo ou vinculo|vinculo wedrop|ean wedrop mudou/.test(m))return {code:'supplier',text:'Selecione o catálogo original recente da WeDrop no painel acima e clique Atualizar catálogo e validar. O sistema importa a fonte, confere os SKUs e revalida o lote sem publicar.'};
+ if(/^wedrop:/.test(m))return {code:'supplier_stock',text:'Se a WeDrop mostrar disponibilidade diferente do catálogo, confirme manualmente a quantidade e o custo atuais. A confirmação vence em 2 horas e não modifica o estoque Shopee.'};
  if(/estoque|wedrop:/.test(m))return {code:'stock',text:'Conferir a disponibilidade real no fornecedor e na Shopee. Sincronizar apenas quantidade comprovada; revalidar quando houver estoque.'};
  if(/ean|sku duplicado|sku nao localizado|modelo|anuncio\/sku/.test(m))return {code:'identity',text:'Conferir SKU, EAN, modelo e variação no cadastro. Corrigir somente após identificar o produto exato e revalidar.'};
  if(/margem|lucro liquido/.test(m))return {code:'price',text:'Recalcular o preço promocional para respeitar a margem e o lucro mínimo. Importar o preço corrigido; não reduzir a proteção.'};
@@ -120,7 +126,7 @@ export function bulkFailureSolution(message,uncertain=false){
  return {code:'review',text:'Conferir a mensagem da API e revalidar antes de tentar novamente. Nenhum bloqueio técnico será ignorado.'};
 }
 export function registerBulkDiscountRoutes(app,deps){
- const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret,findExactCatalogSku,findLiveShopeeSku,refreshSupplierCatalog}=deps;
+ const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret,findExactCatalogSku,findLiveShopeeSku,refreshSupplierCatalog,saveWeDropManualStock}=deps;
  const locks=deps.locks||new Set();
  // Progresso por sessão, somente metadados de execução; sem tokens ou dados de autorização.
  const progress=new Map();
@@ -140,6 +146,24 @@ export function registerBulkDiscountRoutes(app,deps){
   res.json({ok:true,progress:value||null});
  });
  function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
+ app.post('/api/shopee/bulk-discounts/confirm-stock',mustLogin,requireWeDropAdmin,async(req,res)=>{
+  if(!origin(req,res))return;
+  try{
+   if(!saveWeDropManualStock)throw Error('Confirmação manual indisponível.');
+   const b=req.body||{},quantity=b.quantity,unitCost=b.unitCost,evidence=str(b.evidence);
+   if(b.confirm!==true||!Number.isInteger(quantity)||quantity<1||quantity>100000||typeof unitCost!=='number'||!Number.isFinite(unitCost)||unitCost<=0||evidence.length<10||evidence.length>500)throw Error('Informe quantidade, custo e evidência da consulta atual WeDrop.');
+   const source=readBulkDiscountFile(b.xlsx).find(r=>r.sku===b.sku);
+   if(!source)throw Error('SKU não consta na planilha.');
+   const ctx=await getValidAuth(req),{row}=await resolve(ctx,source);
+   const fact=await readWeDropProduct(ctx.auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
+   if(!fact||str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict||str(fact.product_data?.ean)!==row.supplierEan||!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000)throw Error('Identidade ou catálogo WeDrop não confirmado.');
+   const supplier=await shopeePricingSupplierCost(ctx.auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
+   if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost)||cents(unitCost)!==cents(row.cost))throw Error('Custo mudou: recalcule a planilha.');
+   const checkedAt=new Date().toISOString();
+   await saveWeDropManualStock(ctx.auth.shopId,fact,{quantity,unitCost:row.cost,ean:row.supplierEan,checkedAt,catalogAt:fact.imported_at,evidence,source:'operator_confirmation'});
+   res.json({ok:true,quantity,checkedAt,expiresAt:new Date(Date.parse(checkedAt)+2*3600000).toISOString()});
+  }catch(e){res.status(400).json({ok:false,error:String(e.message||e).slice(0,350)});}
+ });
  async function readRetry(fn,report=()=>{},stage='consulta'){return bulkRetryRead(fn,{onRetry:n=>report({stage:'Falha temporária em '+stage+'; nova tentativa '+n+'/3'})});}
  function readCampaign(ctx,discountId,report){return readDiscountPages((cfg,args)=>readRetry(()=>callShopeeShopApi(cfg,args),report,'leitura da campanha'),{...ctx,discountId});}
  async function resolve(ctx,row){
@@ -181,7 +205,8 @@ export function registerBulkDiscountRoutes(app,deps){
   if(!fact||!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000||Date.parse(fact.imported_at)>Date.now()+60000){const e=Error('Catálogo WeDrop antigo ou SKU sem fonte recente: sincronize antes de publicar.');e.code='WEDROP_STALE';throw e;}
   if(str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict)throw Error('Vínculo WeDrop não confirmado no catálogo sincronizado.');
   if(str(fact.product_data?.ean)!==row.supplierEan)throw Error('EAN WeDrop mudou. Confira a identidade do produto.');
-  if(folded(fact.product_data?.rawAvailability)!=='disponivel')throw Error('WeDrop: '+(str(fact.product_data?.rawAvailability)||'disponibilidade não confirmada')+'.');
+  const manualStock=folded(fact.product_data?.rawAvailability)==='disponivel'?null:manualStockEvidence(fact,row);
+  if(folded(fact.product_data?.rawAvailability)!=='disponivel'&&!manualStock)throw Error('WeDrop: '+(str(fact.product_data?.rawAvailability)||'disponibilidade não confirmada')+'.');
   const supplier=await readRetry(()=>shopeePricingSupplierCost(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId}),report,'custo WeDrop');
   if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost))throw Error('Custo ou vínculo WeDrop mudou. Refaça a planilha.');
   report({stage:'Conferindo preço, EAN e estoque na Shopee'});
@@ -200,6 +225,7 @@ export function registerBulkDiscountRoutes(app,deps){
   // Se a API confirma has_model=false, o item_id e item_sku determinam o alvo;
   // a API de desconto exige item_promotion_price, não model_list.
   if(stock(target)===null||stock(target)<=0)throw Error(stock(target)===0?'Estoque atual Shopee: zero. Sincronize somente se houver estoque real.':'Estoque Shopee não confirmado pela API.');
+  if(manualStock&&stock(target)>manualStock.quantity)throw Error('Estoque Shopee superior à quantidade confirmada na WeDrop. Confira os saldos; nenhum estoque será alterado automaticamente.');
   const liveEan=str(target.gtin_code||target.ean||target.gtin||(models.length<=1?(live.gtin_code||live.ean||live.gtin):''));
   if(liveEan&&liveEan!==row.supplierEan)throw Error('EAN atual Shopee '+liveEan+' diverge do WeDrop '+row.supplierEan+'. Revise o cadastro.');
   if(!liveEan&&row.shopeeEan!==row.supplierEan)throw Error('EAN Shopee '+(row.shopeeEan||'ausente')+' diverge do WeDrop '+row.supplierEan+'; API não confirmou correção.');
@@ -225,7 +251,7 @@ export function registerBulkDiscountRoutes(app,deps){
   if(present&&(!Number.isFinite(existingPrice)||existingPrice<=0))throw Error('Preço atual da variação na promoção não confirmado.');
   const action=!present?'add':cents(existingPrice)===cents(row.price)?'already':'update';
   const purchaseLimit=!existing?0:existing.purchase_limit!==undefined&&existing.purchase_limit!==null&&existing.purchase_limit!==''&&Number.isInteger(Number(existing.purchase_limit))&&Number(existing.purchase_limit)>=0?Number(existing.purchase_limit):null;
-  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,marketReview:bulkMarketReview(row),action,effectiveModelId,identityEan,otherModels,purchaseLimit,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
+  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,marketReview:bulkMarketReview(row),manualStock,action,effectiveModelId,identityEan,otherModels,purchaseLimit,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
  }
  app.post('/api/shopee/bulk-discounts/campaigns',mustLogin,requireWeDropAdmin,async(req,res)=>{
   if(!origin(req,res))return;
@@ -252,7 +278,7 @@ export function registerBulkDiscountRoutes(app,deps){
     calc=bulkPrice(row,await readRetry(()=>shopeePricingPreferences(ctx.auth.shopId),report,'tarifas'));
     const resolved=await resolve(ctx,source);row=resolved.row;display=resolved.display;
     const snapshot=await inspectWithRefresh(ctx,row,discountId,report,refreshState);
-    results.push({row,display,calc:snapshot.calc,ready:true,marketReview:snapshot.marketReview,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
+    results.push({row,display,calc:snapshot.calc,ready:true,marketReview:snapshot.marketReview,manualStock:snapshot.manualStock,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
    }catch(e){results.push({row,display,calc,ready:false,marketReview:bulkMarketReview(row),solution:bulkFailureSolution(e.message||e),error:String(e.message||e).slice(0,350)});}
     report({done:results.length,approved:results.filter(x=>x.ready&&(!x.marketReview?.required||x.action==='already')).length,review:results.filter(x=>x.ready&&x.marketReview?.required&&x.action!=='already').length,blocked:results.filter(x=>!x.ready).length});}
    report({stage:'Validação concluída; nenhum desconto enviado',finished:true,sku:null});res.json({ok:true,results,supplierSync:refreshState.result});

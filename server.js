@@ -38,7 +38,7 @@ import {storeCatalogItems,storeCatalogModels,readCatalogCache,catalogStoreReady,
 import {previewWeDropCsv,prepareWeDropImport,MAX_CSV_CHARS} from './wedropCsv.js';
 import {convertWeDropExcelBase64} from './wedropExcel.js';
 import {saveWeDropCosts,getWeDropCoverage,compareIncomingCosts,pendingWeDropModels,upsertWeDropSkuLink} from './wedropCosts.js';
-import {saveWeDropProducts,readWeDropProduct} from './wedropCosts.js';
+import {saveWeDropProducts,readWeDropProduct,saveWeDropManualStock} from './wedropCosts.js';
 import {kitCatalog,suggestKits,suggestKitsForIdea,rankKitIdeaProducts,assessKitBuyerFit,composeKit,kitCreative,kitPrompts,kitPlusResearchBrief,kitPlusContentPrompt,kitContentBrief,categoryMatches,modifyKitSkus,clearKitCatalogCache,kitSku} from './shopeeKitBuilder.js';
 import {researchShopeeKitSeo} from './shopeeKitSeoResearch.js';
 import {saveKitStockImport,clearKitStockCache,parseWeDropAvailabilityCsv,readKitStockSnapshot} from './shopeeKitAvailability.js';
@@ -6741,7 +6741,7 @@ async function refreshBulkSupplierCatalog(shopId){
  clearKitCatalogCache(shopId);clearKitStockCache(shopId);
  return {refreshed:true,sourceRows:result.sourceRows||0,changedCosts:result.changedCosts||0};
 }
-registerBulkDiscountRoutes(app,{refreshSupplierCatalog:refreshBulkSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findExactCatalogSku,findLiveShopeeSku,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
+registerBulkDiscountRoutes(app,{saveWeDropManualStock,refreshSupplierCatalog:refreshBulkSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findExactCatalogSku,findLiveShopeeSku,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
 
 // Idle recovery only. Approved executions and checkpoint timers still wake immediately.
 if(neonActive())setInterval(()=>void runOptimizerJobs(),600000).unref();
