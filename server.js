@@ -6731,7 +6731,17 @@ app.get('/api/shopee/ads/product-campaign-performance',mustLogin,async(req,res)=
   }catch(e){res.status(400).json({error:String(e.message||e)});}
 });
 
-registerBulkDiscountRoutes(app,{mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findExactCatalogSku,findLiveShopeeSku,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
+async function refreshBulkSupplierCatalog(shopId){
+ const feed=supplierFeedConfig();
+ if(!feed.configured||feed.shopId!==Number(shopId))return {refreshed:false,reason:'Sem feed WeDrop autorizado para esta loja.'};
+ const result=await wedropScheduler.check();
+ if(result.running)return {refreshed:false,reason:'Sincronização já em execução; revalide após concluir.'};
+ if(result.error)return {refreshed:false,reason:'Feed retornou erro; utilize o catálogo original.'};
+ if(!result.configured||!result.stockImported)return {refreshed:false,reason:'Feed não confirmou disponibilidade.'};
+ clearKitCatalogCache(shopId);clearKitStockCache(shopId);
+ return {refreshed:true,sourceRows:result.sourceRows||0,changedCosts:result.changedCosts||0};
+}
+registerBulkDiscountRoutes(app,{refreshSupplierCatalog:refreshBulkSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findExactCatalogSku,findLiveShopeeSku,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
 
 // Idle recovery only. Approved executions and checkpoint timers still wake immediately.
 if(neonActive())setInterval(()=>void runOptimizerJobs(),600000).unref();

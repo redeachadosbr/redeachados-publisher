@@ -33,7 +33,7 @@ function uniqueLinks(rows){return [...new Set(rows.map(listingLink).filter(Boole
 async function copyLinks(rows){const links=uniqueLinks(rows);if(!links.length)return;const value=links.join('\n');const out=$('copyStatus');try{await navigator.clipboard.writeText(value);out.textContent=links.length+' link(s) copiado(s).';}catch{const area=node('textarea');area.value=value;area.style.cssText='position:fixed;left:-9999px;top:0';document.body.append(area);area.select();let ok=false;try{ok=document.execCommand('copy');}catch{}area.remove();if(ok)out.textContent=links.length+' link(s) copiado(s).';else{const field=node('textarea');field.value=value;field.readOnly=true;field.rows=Math.min(links.length+1,10);field.style.width='100%';out.replaceChildren(node('span','','Selecione e copie os links abaixo:'),field);field.select();}}}
 function eligible(x){return x.ready&&(!x.marketReview?.required||x.marketOverride===true||x.published);}
 function needsReview(x){return x.ready&&x.marketReview?.required&&!x.marketOverride&&!x.published&&!x.done;}
-function sync(){const selected=results.some(x=>eligible(x)&&x.selected&&!x.done);$('retryPending').disabled=busy||!results.some(x=>!x.published&&!x.running&&(x.done||!x.ready));$('publish').disabled=busy||results.some(x=>x.uncertain)||!selected||!$('fees').checked||!$('market').checked;$('preview').disabled=busy||!$('campaign').value;$('reloadCampaigns').disabled=busy;$('export').disabled=!results.length||busy;$('file').disabled=busy;$('campaign').disabled=busy;$('copyAllLinks').disabled=busy||!uniqueLinks(results).length;$('copySelectedLinks').disabled=busy||!uniqueLinks(results.filter(x=>x.selected)).length;}
+function sync(){const selected=results.some(x=>eligible(x)&&x.selected&&!x.done);$('retryPending').disabled=busy||!results.some(x=>!x.published&&!x.running&&(x.done||!x.ready));$('publish').disabled=busy||results.some(x=>x.uncertain)||!selected||!$('fees').checked||!$('market').checked;$('preview').disabled=busy||!$('campaign').value;$('reloadCampaigns').disabled=busy;$('export').disabled=!results.length||busy;$('file').disabled=busy;$('supplierFile').disabled=busy;$('supplierSync').disabled=busy;$('campaign').disabled=busy;$('copyAllLinks').disabled=busy||!uniqueLinks(results).length;$('copySelectedLinks').disabled=busy||!uniqueLinks(results.filter(x=>x.selected)).length;}
 function visible(x){const f=$('filter').value;return f==='all'||f==='high'&&pct(x.row)>=39.99999||f==='low'&&pct(x.row)<39.99999||f==='ready'&&eligible(x)&&!x.done||f==='review'&&needsReview(x)||f==='blocked'&&!x.ready||f==='published'&&x.published===true;}
 function node(tag,cls,t){const el=document.createElement(tag);if(cls)el.className=cls;if(t!==undefined)el.textContent=t;return el;}
 function render(){
@@ -64,6 +64,39 @@ $('copySelectedLinks').onclick=()=>copyLinks(results.filter(x=>x.selected));
 $('filter').onchange=render;
 $('selectReady').onclick=()=>{for(const x of results)if(visible(x)&&eligible(x)&&!x.done)x.selected=true;render();};
 async function call(path,body){let r;try{r=await fetch('/api/shopee/bulk-discounts/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});}catch(err){const e=Error('Conexão interrompida. Confira a campanha antes de repetir.');e.uncertain=path==='execute';throw e;}const d=await r.json().catch(()=>({error:'Resposta inválida. Faça login no Manager.'}));if(!r.ok){const e=Error(d.error||'Erro HTTP '+r.status);e.uncertain=!!d.uncertain||(path==='execute'&&(r.status>=500||r.status===408));e.solution=d.solution;throw e;}return d;}
+async function supplierRequest(path,body){
+ const options=body===undefined?{cache:'no-store'}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+ const r=await fetch('/api/shopee/wedrop/'+path,options),d=await r.json().catch(()=>({error:'Resposta inválida do sincronizador WeDrop.'}));
+ if(!r.ok||d.ok===false)throw Error(d.error||'Falha na sincronização WeDrop.');return d;
+}
+function supplierStatus(t){$('supplierStatus').textContent=t;}
+async function loadSupplierStatus(){
+ try{const d=await supplierRequest('auto/status');supplierStatus((d.savedAt?'Última importação completa: '+new Date(d.savedAt).toLocaleString('pt-BR')+' · ':'')+(d.feedConfigured?'Feed autorizado ativo: consulta automática quando necessária.':'Sem feed autorizado: use o catálogo original recente da WeDrop.'));}catch(e){supplierStatus('Não foi possível consultar o estado do catálogo: '+e.message);}
+}
+let uploadedSupplierFile=null;
+async function importSelectedSupplier(){
+ const file=$('supplierFile').files[0];if(!file||file===uploadedSupplierFile)return false;
+ if(file.size>4000000)throw Error('Catálogo excede o limite de 4 MB.');
+ if(!confirm('Confirme que este é o catálogo ORIGINAL da WeDrop, recém-exportado, com disponibilidade e custo. A importação atualiza somente a base de fornecedor, sem publicar descontos.'))throw Error('Importação do catálogo cancelada.');
+ supplierStatus('Lendo catálogo original WeDrop…');
+ if(run?.kind==='preview'){run.stage='Importando catálogo original WeDrop';showRun();}
+ const converted=await supplierRequest('convert-excel',{base64:await base64(file),fileName:file.name,purpose:'catalog'});
+ if(converted.recognizedLayout!==true||typeof converted.csv!=='string'||!converted.csv.trim())throw Error('Conversão do catálogo não retornou os dados esperados.');
+ const inspected=await supplierRequest('preview',{csv:converted.csv});
+ const headers=inspected.headers||inspected.preview?.headers||[];
+ if(inspected.automaticLayout?.recognized!==true||!headers.some(h=>/disponibilidade/i.test(String(h))))throw Error('O catálogo precisa conter a coluna Disponibilidade; não será presumido estoque.');
+ const d=await supplierRequest('auto/import',{csv:converted.csv,fileName:file.name});
+ if(!d.stockImported)throw Error('O importador não confirmou a disponibilidade; confira o catálogo original.');
+ uploadedSupplierFile=file;
+ supplierStatus('Catálogo importado: '+(d.sourceRows??'—')+' linhas · '+(d.changedCosts??'—')+' custos alterados. Revalidação automática dos SKUs.');
+ return true;
+}
+$('supplierSync').onclick=async()=>{
+ if(busy)return;
+ if($('file').files[0]&&$('campaign').value){await $('preview').onclick();return;}
+ busy=true;sync();try{if($('supplierFile').files[0])await importSelectedSupplier();else{const d=await supplierRequest('auto/check',{});if(d.running)throw Error('Sincronização em andamento.');supplierStatus('Feed consultado: '+(d.sourceRows??'—')+' linhas.');}}catch(e){supplierStatus(e.message);}finally{busy=false;sync();}
+};
+$('supplierFile').onchange=()=>{uploadedSupplierFile=null;supplierStatus('Catálogo selecionado. Será importado antes da próxima validação.');};
 function base64(file){return new Promise((resolve,reject)=>{const r=new FileReader();r.onerror=reject;r.onload=()=>resolve(String(r.result).split(',')[1]);r.readAsDataURL(file);});}
 $('preview').onclick=async()=>{
  const file=$('file').files[0],discountId=$('campaign').value.trim();
@@ -71,9 +104,9 @@ $('preview').onclick=async()=>{
  busy=true;results=[];$('copyStatus').textContent='';$('fees').checked=false;$('market').checked=false;render();
  beginRun('preview',null);run.stage='Lendo arquivo Excel';showRun();
  status('Consultando custos, estoque, margem e promoção na Shopee…');
- try{const xlsx=await base64(file),id=progressId();watchProgress(id,'preview');
+ try{await importSelectedSupplier();const xlsx=await base64(file),id=progressId();watchProgress(id,'preview');
   const d=await call('preview',{discountId,xlsx,progressId:id});
-  endPoll();results=d.results.map(x=>({...x,selected:false,...(x.ready&&x.action==='already'?{published:true,done:true,message:'Já consta na campanha — preço confirmado pela API'}:{})}));$('filter').value='all';
+  endPoll();if(d.supplierSync)supplierStatus(d.supplierSync.refreshed?'Feed WeDrop atualizado automaticamente · '+(d.supplierSync.sourceRows??'—')+' linhas.':(d.supplierSync.reason||'Feed não atualizou o catálogo')+' Selecione o catálogo original recente.');results=d.results.map(x=>({...x,selected:false,...(x.ready&&x.action==='already'?{published:true,done:true,message:'Já consta na campanha — preço confirmado pela API'}:{})}));$('filter').value='all';
   run.total=results.length;run.done=results.length;run.confirmed=results.filter(eligible).length;run.failed=results.filter(x=>!x.ready).length;run.review=results.filter(needsReview).length;run.state=run.failed||run.review?'warning':'complete';run.sku=null;run.stage='Validação concluída. Nenhum desconto enviado.';showRun();
   status('Conferência concluída. Selecione apenas os registros aprovados. Nenhum desconto enviado.');
  }catch(e){endPoll();run.state='warning';run.stage='Validação interrompida: '+e.message;showRun();status(e.message);}finally{endPoll();busy=false;render();}
@@ -122,4 +155,4 @@ async function loadCampaigns(){busy=true;results=[];render();status('Consultando
 $('reloadCampaigns').onclick=loadCampaigns;
 $('campaign').onchange=()=>{results=[];run=null;$('runPanel').hidden=true;render();};
 $('file').onchange=()=>{results=[];run=null;$('runPanel').hidden=true;render();};
-loadCampaigns();
+loadCampaigns();void loadSupplierStatus();
