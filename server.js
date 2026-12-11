@@ -1,3 +1,4 @@
+import {registerBulkDiscountRoutes} from './shopeeBulkDiscounts.js';
 import {visualReferenceCandidates} from './public/optimizer-visual-reference.js';
 import express from 'express';
 import session from 'express-session';
@@ -6729,6 +6730,8 @@ app.get('/api/shopee/ads/product-campaign-performance',mustLogin,async(req,res)=
     res.json({ok:true,shopId:auth.shopId,...data});
   }catch(e){res.status(400).json({error:String(e.message||e)});}
 });
+
+registerBulkDiscountRoutes(app,{mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
 
 // Idle recovery only. Approved executions and checkpoint timers still wake immediately.
 if(neonActive())setInterval(()=>void runOptimizerJobs(),600000).unref();
