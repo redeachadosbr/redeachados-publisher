@@ -111,9 +111,7 @@ export function registerBulkDiscountRoutes(app,deps){
    if(!Array.isArray(existing.model_list)||!existing.model_list.length)throw Error('Não foi possível confirmar os modelos já em promoção.');
    const seen=new Set();for(const m of existing.model_list){const id=ident(m.model_id);if(seen.has(id)||!models.some(x=>str(x.model_id)===id))throw Error('Modelo promocional divergente.');seen.add(id);if(id!==effectiveModelId)otherModels.push({model_id:Number(id),model_promotion_price:money(m.model_promotion_price)});}
    otherModels.sort((a,b)=>a.model_id-b.model_id);
-   // Se a variação ainda não participa, a API pode exigir inclusão separada.
-   // Não remover nem reativar os modelos existentes para forçar a publicação.
-   if(!seen.has(effectiveModelId))throw Error('Variação ainda não participa desta promoção; escolha outra campanha ou inclua pelo fluxo de variações.');
+   // Inclui o modelo selecionado na lista de modelos da promoção, preservando os existentes. A Shopee pode recusar o envio; nunca excluir uma promoção para forçar a inclusão.
   }
   const existingPrice=existing?(effectiveModelId==='0'?Number(existing.item_promotion_price):Number(existing.model_list?.find(m=>str(m.model_id)===effectiveModelId)?.model_promotion_price)):null;
   const action=!existing?'add':Number.isFinite(existingPrice)&&cents(existingPrice)===cents(row.price)?'already':'update';
