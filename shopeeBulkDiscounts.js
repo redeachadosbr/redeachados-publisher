@@ -53,10 +53,15 @@ export function bulkPrice(row,settings){
   fees:{commission:calc.commission,fixedFee:calc.fixedFee,cpfExtra:calc.cpfExtra,tax:calc.tax,ads:calc.ads,flash:calc.flash,shipping:calc.shipping,packing:calc.packing,coupon:calc.couponDiscount}};
 }
 export function assertBulkCandidate(row,calc){
- if(row.status!=='VALIDAR API: candidato'||row.analysisStatus!==row.status)throw Error('Bloqueio da planilha: '+row.status);
- if(!/^\d{8,14}$/.test(row.supplierEan)||row.supplierEan!==row.shopeeEan)throw Error('EAN ausente ou divergente.');
+ if(row.analysisStatus!==row.status)throw Error('Status das duas abas diverge. Confira a planilha.');
+ // Os estados do Excel são fotografias antigas, não substituem a API.
+ // Somente avisos conhecidos e verificáveis automaticamente são reavaliados.
+ const historical=new Set(['VALIDAR API: candidato','BLOQUEAR: EAN divergente','BLOQUEAR: estoque Shopee zero','BLOQUEAR: sem estoque nas duas bases','BLOQUEAR: EAN ausente; concorrente abaixo do piso']);
+ if(!historical.has(row.status))throw Error('Pendência manual da planilha: '+row.status);
+ if(!/^\d{8,14}$/.test(row.supplierEan))throw Error('EAN do fornecedor inválido.');
  if(row.price>row.reference)throw Error('Preço acima da referência de mercado.');
- if(![0,9].includes(cents(row.price)%10))throw Error('Preço fora da regra de centavos 0/9. Revise na planilha.');
+ // Preço de campanha importado mantém centavos exatos (ex.: 50% sobre R$449,90).
+ // A margem financeira e o limite do mercado continuam obrigatórios.
  if(!(calc.profit>0&&calc.margin+0.000001>=calc.floor))throw Error('Margem abaixo do piso: '+calc.margin.toFixed(2)+'%.');
 }
 function stock(obj){
@@ -95,11 +100,13 @@ export function registerBulkDiscountRoutes(app,deps){
  }
  async function inspect(ctx,row,discountId){
   const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
-  const calc=bulkPrice(row,settings);assertBulkCandidate(row,calc);
+  const calc=bulkPrice(row,settings);
   const supplier=await shopeePricingSupplierCost(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
   if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost))throw Error('Custo ou vínculo WeDrop mudou. Refaça a planilha.');
   const fact=await readWeDropProduct(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
-  if(!fact||str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict||folded(fact.product_data?.rawAvailability)!=='disponivel'||str(fact.product_data?.ean)!==row.supplierEan)throw Error('Estoque/EAN do fornecedor não confirmado no catálogo sincronizado.');
+  if(!fact||str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict)throw Error('Vínculo WeDrop não confirmado no catálogo sincronizado.');
+  if(str(fact.product_data?.ean)!==row.supplierEan)throw Error('EAN WeDrop mudou. Confira a identidade do produto.');
+  if(folded(fact.product_data?.rawAvailability)!=='disponivel')throw Error('WeDrop: '+(str(fact.product_data?.rawAvailability)||'disponibilidade não confirmada')+'.');
   if(!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000)throw Error('Catálogo WeDrop antigo: sincronize antes de publicar.');
   const live=await shopeeLiveEditableItem(cfg,auth,row.itemId);
   if(str(live.item_status).toUpperCase()!=='NORMAL')throw Error('Anúncio não está ativo.');
@@ -115,11 +122,14 @@ export function registerBulkDiscountRoutes(app,deps){
   // Exportação da Shopee traz ID do modelo padrão até para anúncio sem variações.
   // Se a API confirma has_model=false, o item_id e item_sku determinam o alvo;
   // a API de desconto exige item_promotion_price, não model_list.
-  if(stock(target)===null||stock(target)<=0)throw Error('Estoque Shopee não confirmado ou zerado.');
-  const liveEan=str(target.gtin_code??target.ean??target.gtin??(models.length<=1?live.gtin_code:''));
-  if(liveEan&&liveEan!==row.supplierEan)throw Error('EAN atual diverge do fornecedor.');
+  if(stock(target)===null||stock(target)<=0)throw Error(stock(target)===0?'Estoque atual Shopee: zero. Sincronize somente se houver estoque real.':'Estoque Shopee não confirmado pela API.');
+  const liveEan=str(target.gtin_code||target.ean||target.gtin||(models.length<=1?(live.gtin_code||live.ean||live.gtin):''));
+  if(liveEan&&liveEan!==row.supplierEan)throw Error('EAN atual Shopee '+liveEan+' diverge do WeDrop '+row.supplierEan+'. Revise o cadastro.');
+  if(!liveEan&&row.shopeeEan!==row.supplierEan)throw Error('EAN Shopee '+(row.shopeeEan||'ausente')+' diverge do WeDrop '+row.supplierEan+'; API não confirmou correção.');
+  const identityEan=liveEan||row.shopeeEan;
   const priceInfo=target.price_info?.[0]||{};
   if(priceInfo.currency&&str(priceInfo.currency).toUpperCase()!=='BRL')throw Error('Moeda não é BRL.');
+  assertBulkCandidate(row,calc);
   const original=money(priceInfo.original_price??target.original_price);
   if(cents(original)!==cents(row.base))throw Error('Preço original mudou. Recalcule desconto sem alterar o preço cheio.');
   const {record,pages}=await readDiscountPages(callShopeeShopApi,{cfg,auth,discountId});
@@ -134,7 +144,7 @@ export function registerBulkDiscountRoutes(app,deps){
   }
   const existingPrice=existing?(effectiveModelId==='0'?Number(existing.item_promotion_price):Number(existing.model_list?.find(m=>str(m.model_id)===effectiveModelId)?.model_promotion_price)):null;
   const action=!existing?'add':Number.isFinite(existingPrice)&&cents(existingPrice)===cents(row.price)?'already':'update';
-  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,action,effectiveModelId,otherModels,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
+  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,action,effectiveModelId,identityEan,otherModels,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
  }
  app.post('/api/shopee/bulk-discounts/campaigns',mustLogin,requireWeDropAdmin,async(req,res)=>{
   if(!origin(req,res))return;
