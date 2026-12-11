@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from '@stackline/xlsx';
-import {readBulkDiscountFile,bulkPrice,assertBulkCandidate} from '../shopeeBulkDiscounts.js';
+import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual} from '../shopeeBulkDiscounts.js';
 const settings={sellerType:'cnpj',commissionRates:[20,14,14,14],fixedFees:[4.5,16,20,26],taxPct:5,adsPct:5,couponPct:0,flashPct:0,shipping:0,packing:0};
 const r={sku:'3290',itemId:'58219275571',modelId:'169731846158',shopeeSku:'3290',base:285.99,price:171.59,cost:99.99,supplierEan:'7908901501615',shopeeEan:'7908901501615',reference:192.9,status:'VALIDAR API: candidato',analysisStatus:'VALIDAR API: candidato'};
 test('desconto >=40% preserva piso de 5% e imposto/Ads',()=>{const c=bulkPrice(r,settings);assert.ok(c.pct>=40);assert.equal(c.floor,5);assert.ok(c.margin>=5);assert.doesNotThrow(()=>assertBulkCandidate(r,c));assert.equal(c.fees.tax,8.58);assert.equal(c.fees.ads,8.58);});
@@ -23,10 +23,10 @@ test('integração simulada: ID padrão do Excel em anúncio sem variações, pr
   if(x.path.endsWith('/add_discount_item')){writes++;assert.deepEqual(x.body.item_list,[{item_id:Number(r.itemId),item_promotion_price:r.price,purchase_limit:0}]);member=x.body.item_list[0];return {response:{count:1,error_list:[]}};}
   throw Error('Rota inesperada '+x.path);
  };
- registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:'0'}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
+ registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_name:'Bicicleta de equilíbrio',image:{image_url_list:['https://example.com/bicicleta.jpg']},item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:'0'}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
  async function invoke(path,body){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body},res);return {code,data};}
  const preview=await invoke('preview',{discountId:id,xlsx:encoded});
- assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);assert.equal(preview.data.results[0].row.itemId,r.itemId);assert.equal(preview.data.results[0].row.modelId,'0');
+ assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);assert.equal(preview.data.results[0].row.itemId,r.itemId);assert.equal(preview.data.results[0].row.modelId,'0');assert.equal(preview.data.results[0].display.title,'Bicicleta de equilíbrio');assert.equal(preview.data.results[0].display.imageUrl,'https://example.com/bicicleta.jpg');assert.equal(preview.data.results[0].display.liveStock,10);
  const token=preview.data.results[0].token;
  assert.equal((await invoke('execute',{token})).code,400);assert.equal(writes,0);
  const sent=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});
@@ -55,4 +55,13 @@ test('SKU de variação sem IDs: consulta modelos e preserva preço de outra cor
  const campaigns=await invoke('campaigns',{});assert.deepEqual(campaigns.data.campaigns,[{id,name:'Natal',status:'upcoming'}]);
  const preview=await invoke('preview',{discountId:id,xlsx:encoded});assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(preview.data.results[0].row.modelId,r.modelId);assert.equal(preview.data.results[0].row.variation,'Bege');assert.equal(writes,0);
  const sent=await invoke('execute',{token:preview.data.results[0].token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(writes,1);
+});
+
+test('miniatura real: prefere imagem da variação e identifica foto do anúncio como fallback',()=>{
+ const parent={item_name:'Produto',image:{image_url_list:['https://example.com/pai.jpg']}};
+ const model={model_name:'Azul',tier_index:[1],stock_info_v2:{summary_info:{total_available_stock:4}}};
+ const tiers=[{option_list:[{}, {image:{image_url:'https://example.com/azul.jpg'}}]}];
+ assert.deepEqual(bulkProductVisual(parent,model,tiers),{title:'Produto',imageUrl:'https://example.com/azul.jpg',imageSource:'variation',liveStock:4});
+ assert.equal(bulkProductVisual(parent,model).imageSource,'listing');
+ assert.equal(bulkProductVisual({image:{image_url:'javascript:alert(1)'}}).imageUrl,'');
 });
