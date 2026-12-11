@@ -145,6 +145,14 @@ export async function readWeDropProduct(shopId,{sku,itemId,modelId=0}){
   if(!link)return null;
   const linked=await read(link.supplier_sku);return linked?{...linked,matchedBy:'reviewed-link'}:null;
 }
+// Evidência manual temporária: preserva o estado original do catálogo e não altera estoque Shopee.
+export async function saveWeDropManualStock(shopId,fact,evidence){
+ const id=validShopId(shopId),sku=String(fact.supplier_sku);
+ const rows=await request('shopee_wedrop_products','?shop_id=eq.'+id+'&supplier_sku=eq.'+encodeURIComponent(sku)+'&imported_at=eq.'+encodeURIComponent(fact.imported_at),{
+  method:'PATCH',rows:{product_data:{...fact.product_data,bulkManualStock:evidence}},prefer:'return=representation'});
+ if(rows.length!==1)throw Error('Catálogo mudou durante a confirmação; revalide antes de continuar.');
+ return evidence;
+}
 export async function readWeDropSkuLinks(shopId){
   const id=validShopId(shopId);
   return readAll('shopee_wedrop_sku_links','shop_id=eq.'+id+'&order=item_id.asc',
