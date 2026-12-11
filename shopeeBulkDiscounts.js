@@ -91,7 +91,7 @@ export function registerBulkDiscountRoutes(app,deps){
   if(!found.size||cacheError){const lookup=await findLiveShopeeSku(cfg,auth,callShopeeShopApi,sku,{maxPages:12,maxModels:80});await verify((lookup.matches||[]).map(x=>ident(x.itemId)));}
   if(found.size!==1||unread)throw Error(found.size>1?'SKU duplicado em anúncios/variações ativos; conferir cadastro.':unread?'Não foi possível confirmar todos os vínculos candidatos.':'SKU não localizado com segurança na Shopee; sincronize o catálogo e as variações.');
   const {title,imageUrl,imageSource,liveStock,...identity}=found.values().next().value;
-  return {row:{...row,...identity},display:{title:title||row.title,imageUrl,imageSource,liveStock}};
+  return {row:{...row,...identity},display:{title:title||row.title,imageUrl,imageSource,liveStock,listingUrl:'https://shopee.com.br/product/'+ident(auth.shopId)+'/'+identity.itemId}};
  }
  async function inspect(ctx,row,discountId){
   const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
