@@ -33,3 +33,26 @@ test('integração simulada: ID padrão do Excel em anúncio sem variações, pr
  assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(writes,1);
  const repeated=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(repeated.code,400);assert.equal(writes,1);
 });
+
+test('SKU de variação sem IDs: consulta modelos e preserva preço de outra cor',async()=>{
+ const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
+ const book=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status}]),'Importacao');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status}]),'Analise');
+ const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
+ const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
+ const id='12345',end=Math.floor(Date.now()/1000)+86400,other={model_id:777,model_promotion_price:201.99};
+ let writes=0,member={item_id:Number(r.itemId),model_list:[other,{model_id:Number(r.modelId),model_promotion_price:200.99}]};
+ const call=async(cfg,x)=>{
+  if(x.path.endsWith('/get_discount_list'))return {response:{discount_list:x.body.discount_status==='upcoming'?[{discount_id:id,discount_name:'Natal'}]:[],more:false}};
+  if(x.path.endsWith('/get_model_list'))return {response:{model:[{model_id:Number(r.modelId),model_sku:r.sku,model_name:'Bege',gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]},{model_id:777,model_sku:'OTHER',model_name:'Azul'}]}};
+  if(x.path.endsWith('/get_discount'))return {response:{discount_id:id,status:'upcoming',end_time:end,discount_name:'Natal',more:false,item_list:[member]}};
+  if(x.path.endsWith('/update_discount_item')){writes++;assert.deepEqual(x.body.item_list,[{item_id:Number(r.itemId),model_list:[other,{model_id:Number(r.modelId),model_promotion_price:r.price}]}]);member=x.body.item_list[0];return {response:{count:1,error_list:[]}};}
+  throw Error('Rota inesperada '+x.path);
+ };
+ registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:true,item_sku:'PAI'}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:r.modelId}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
+ async function invoke(path,body){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body},res);return {code,data};}
+ const campaigns=await invoke('campaigns',{});assert.deepEqual(campaigns.data.campaigns,[{id,name:'Natal',status:'upcoming'}]);
+ const preview=await invoke('preview',{discountId:id,xlsx:encoded});assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(preview.data.results[0].row.modelId,r.modelId);assert.equal(preview.data.results[0].row.variation,'Bege');assert.equal(writes,0);
+ const sent=await invoke('execute',{token:preview.data.results[0].token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(writes,1);
+});
