@@ -31,7 +31,7 @@ function appendRunLog(t){run.log.push(new Date().toLocaleTimeString('pt-BR')+' �
 function listingLink(x){const u=x.display?.listingUrl;return typeof u==='string'&&/^https:\/\/shopee\.com\.br\/product\/[1-9]\d*\/[1-9]\d*$/.test(u)?u:'';}
 function uniqueLinks(rows){return [...new Set(rows.map(listingLink).filter(Boolean))];}
 async function copyLinks(rows){const links=uniqueLinks(rows);if(!links.length)return;const value=links.join('\n');const out=$('copyStatus');try{await navigator.clipboard.writeText(value);out.textContent=links.length+' link(s) copiado(s).';}catch{const area=node('textarea');area.value=value;area.style.cssText='position:fixed;left:-9999px;top:0';document.body.append(area);area.select();let ok=false;try{ok=document.execCommand('copy');}catch{}area.remove();if(ok)out.textContent=links.length+' link(s) copiado(s).';else{const field=node('textarea');field.value=value;field.readOnly=true;field.rows=Math.min(links.length+1,10);field.style.width='100%';out.replaceChildren(node('span','','Selecione e copie os links abaixo:'),field);field.select();}}}
-function sync(){const selected=results.some(x=>x.ready&&x.selected&&!x.done);$('publish').disabled=busy||!selected||!$('fees').checked||!$('market').checked;$('preview').disabled=busy||!$('campaign').value;$('reloadCampaigns').disabled=busy;$('export').disabled=!results.length||busy;$('file').disabled=busy;$('campaign').disabled=busy;$('copyAllLinks').disabled=busy||!uniqueLinks(results).length;$('copySelectedLinks').disabled=busy||!uniqueLinks(results.filter(x=>x.selected)).length;}
+function sync(){const selected=results.some(x=>x.ready&&x.selected&&!x.done);$('publish').disabled=busy||results.some(x=>x.uncertain)||!selected||!$('fees').checked||!$('market').checked;$('preview').disabled=busy||!$('campaign').value;$('reloadCampaigns').disabled=busy;$('export').disabled=!results.length||busy;$('file').disabled=busy;$('campaign').disabled=busy;$('copyAllLinks').disabled=busy||!uniqueLinks(results).length;$('copySelectedLinks').disabled=busy||!uniqueLinks(results.filter(x=>x.selected)).length;}
 function visible(x){const f=$('filter').value;return f==='all'||f==='high'&&pct(x.row)>=39.99999||f==='low'&&pct(x.row)<39.99999||f==='ready'&&x.ready&&!x.done||f==='blocked'&&!x.ready||f==='published'&&x.published===true;}
 function node(tag,cls,t){const el=document.createElement(tag);if(cls)el.className=cls;if(t!==undefined)el.textContent=t;return el;}
 function render(){
@@ -51,7 +51,7 @@ function render(){
   const price=cell();price.append(node('div','price-old',money(r.base)),node('div','price-new',money(r.price)),node('span','sub','Economia '+money(r.base-r.price)));
   cell(pct(r).toFixed(2).replace('.',',')+'% OFF','discount-value');cell(money(r.cost));
   const financial=cell();if(x.calc)financial.append(node('div',x.calc.margin>=x.calc.floor?'good':'bad',x.calc.margin.toFixed(2).replace('.',',')+'%'),node('span','sub',money(x.calc.profit)+' líquido estimado'));else financial.textContent='—';
-  const result=cell();result.append(node('div','result-label '+(x.ready?'good':'bad'),x.running?'Executando…':x.published?'Confirmado na Shopee':x.uncertain?'Sem confirmação':x.done?'Não publicado':x.ready?'Validado':'Bloqueado'),node('span','sub',x.message||(x.ready?x.promotion:x.error)||'—'));body.append(tr);
+  const result=cell();result.append(node('div','result-label '+(x.uncertain?'warn':x.ready?'good':'bad'),x.running?'Executando…':x.published?'Confirmado na Shopee':x.uncertain?'Sem confirmação':x.done?'Não publicado':x.ready?'Validado':'Bloqueado'),node('span','sub',x.message||(x.ready?x.promotion:x.error)||'—'));body.append(tr);
  }
  if(!body.children.length){const tr=node('tr'),td=node('td','sub',results.length?'Nenhum produto neste filtro.':'Importe uma planilha para visualizar os produtos.');td.colSpan=9;tr.append(td);body.append(tr);}
  $('total').textContent=results.length;$('high').textContent=results.filter(x=>pct(x.row)>=39.99999).length;$('low').textContent=results.filter(x=>pct(x.row)<39.99999).length;$('ready').textContent=results.filter(x=>x.ready).length;$('blocked').textContent=results.filter(x=>!x.ready).length;sync();
@@ -71,13 +71,14 @@ $('preview').onclick=async()=>{
  status('Consultando custos, estoque, margem e promoção na Shopee…');
  try{const xlsx=await base64(file),id=progressId();watchProgress(id,'preview');
   const d=await call('preview',{discountId,xlsx,progressId:id});
-  endPoll();results=d.results.map(x=>({...x,selected:false}));$('filter').value='all';
+  endPoll();results=d.results.map(x=>({...x,selected:false,...(x.ready&&x.action==='already'?{published:true,done:true,message:'Já consta na campanha — preço confirmado pela API'}:{})}));$('filter').value='all';
   run.total=results.length;run.done=results.length;run.confirmed=results.filter(x=>x.ready).length;run.failed=results.length-run.confirmed;run.state=run.failed?'warning':'complete';run.sku=null;run.stage='Validação concluída. Nenhum desconto enviado.';showRun();
   status('Conferência concluída. Selecione apenas os registros aprovados. Nenhum desconto enviado.');
  }catch(e){endPoll();run.state='warning';run.stage='Validação interrompida: '+e.message;showRun();status(e.message);}finally{endPoll();busy=false;render();}
 };
 $('publish').onclick=async()=>{
  const chosen=results.filter(x=>x.ready&&x.selected&&!x.done);
+ if(results.some(x=>x.uncertain)){status('Existe envio sem confirmação. Importe e valide novamente para conferir a campanha antes de continuar.');return;}
  if(!chosen.length||!$('fees').checked||!$('market').checked||!confirm('Publicar '+chosen.length+' desconto(s) na campanha escolhida, sem alterar preço cheio?'))return;
  busy=true;beginRun('execute',chosen.length);render();let interrupted=false;
  try{
