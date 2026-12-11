@@ -5,15 +5,15 @@ import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual} fr
 const settings={sellerType:'cnpj',commissionRates:[20,14,14,14],fixedFees:[4.5,16,20,26],taxPct:5,adsPct:5,couponPct:0,flashPct:0,shipping:0,packing:0};
 const r={sku:'3290',itemId:'58219275571',modelId:'169731846158',shopeeSku:'3290',base:285.99,price:171.59,cost:99.99,supplierEan:'7908901501615',shopeeEan:'7908901501615',reference:192.9,status:'VALIDAR API: candidato',analysisStatus:'VALIDAR API: candidato'};
 test('desconto >=40% preserva piso de 5% e imposto/Ads',()=>{const c=bulkPrice(r,settings);assert.ok(c.pct>=40);assert.equal(c.floor,5);assert.ok(c.margin>=5);assert.doesNotThrow(()=>assertBulkCandidate(r,c));assert.equal(c.fees.tax,8.58);assert.equal(c.fees.ads,8.58);});
-test('bloqueia EAN, status, concorrência e prejuízo',()=>{const c=bulkPrice(r,settings);for(const x of [{...r,shopeeEan:'12345678'},{...r,status:'BLOQUEAR: estoque Shopee zero'},{...r,reference:100}])assert.throws(()=>assertBulkCandidate(x,c));const x={...r,cost:190};assert.throws(()=>assertBulkCandidate(x,bulkPrice(x,settings)),/Margem/);});
+test('bloqueia EAN fornecedor inválido, status manual, concorrência e prejuízo',()=>{const c=bulkPrice(r,settings);for(const x of [{...r,supplierEan:'123'},{...r,status:'BLOQUEAR: estoque Shopee zero',analysisStatus:'pendência manual'},{...r,reference:100}])assert.throws(()=>assertBulkCandidate(x,c));const x={...r,cost:190};assert.throws(()=>assertBulkCandidate(x,bulkPrice(x,settings)),/Margem/);});
 test('complementar preserva piso de 10% e despesas extras da conta',()=>{const x={...r,base:565.1,price:524.99,cost:319.99,reference:650};const c=bulkPrice(x,settings);assert.equal(c.floor,10);assert.ok(c.margin>=10);assert.doesNotThrow(()=>assertBulkCandidate(x,c));const expensive=bulkPrice(x,{...settings,couponPct:2,flashPct:3});assert.throws(()=>assertBulkCandidate(x,expensive));});
 test('importa abas reais, ignora publicação automática e bloqueia IDs duplicados',()=>{const book=XLSX.utils.book_new();const importRow={sku:r.sku,item_id:r.itemId,model_id:r.modelId,sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'};const detail={SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status};XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([importRow]),'Importacao');XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([detail]),'Analise');const encode=()=>XLSX.write(book,{type:'base64',bookType:'xlsx'});assert.equal(readBulkDiscountFile(encode())[0].sku,'3290');book.Sheets.Importacao=XLSX.utils.json_to_sheet([importRow,importRow]);assert.throws(()=>readBulkDiscountFile(encode()),/duplicado/);});
 
 test('integração simulada: ID padrão do Excel em anúncio sem variações, prévia e publicação conferida',async()=>{
  const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
  const book=XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:'',model_id:'',sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'}]),'Importacao');
- XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status}]),'Analise');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:'',model_id:'',sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:'BLOQUEAR: EAN divergente',publicar:'NAO'}]),'Importacao');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':'7892556043531','Preço referência':r.reference,Status:'BLOQUEAR: EAN divergente'}]),'Analise');
  const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
  const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
  const id='12345',end=Math.floor(Date.now()/1000)+86400;
@@ -65,3 +65,5 @@ test('miniatura real: prefere imagem da variação e identifica foto do anúncio
  assert.equal(bulkProductVisual(parent,model).imageSource,'listing');
  assert.equal(bulkProductVisual({image:{image_url:'javascript:alert(1)'}}).imageUrl,'');
 });
+
+test('avisos históricos de estoque e EAN são reavaliados, sem substituir a conferência ao vivo',()=>{for(const status of ['BLOQUEAR: estoque Shopee zero','BLOQUEAR: EAN divergente','BLOQUEAR: sem estoque nas duas bases']){const x={...r,status,analysisStatus:status,shopeeEan:'12345678'};assert.doesNotThrow(()=>assertBulkCandidate(x,bulkPrice(x,settings)));} const p={...r,base:449.9,price:224.95,cost:129.99,reference:419.9};assert.doesNotThrow(()=>assertBulkCandidate(p,bulkPrice(p,settings)));});
