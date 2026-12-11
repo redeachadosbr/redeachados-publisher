@@ -75,6 +75,29 @@ function stock(obj){
  const a=obj?.stock_info;if(Array.isArray(a)&&a.length&&a.every(x=>x.normal_stock!==undefined&&Number.isFinite(Number(x.normal_stock))))return a.reduce((s,x)=>s+Number(x.normal_stock),0);
  return null;
 }
+// A publicação de uma cor pode mudar somente a lista das outras cores e a
+// operação add -> update. O preço do alvo e todas as condições aprovadas
+// permanecem intocados. A nova requisição preserva os preços atuais dos irmãos.
+export function canRefreshSiblingPreview(original,fresh){
+ if(!original||!fresh||fresh.effectiveModelId==='0'||original.effectiveModelId!==fresh.effectiveModelId)return false;
+ if(original.action!==fresh.action&&!(original.action==='add'&&fresh.action==='update'&&original.existingPrice===null&&fresh.existingPrice===null))return false;
+ const {otherModels:oldModels,action:oldAction,...oldTarget}=original;
+ const {otherModels:newModels,action:newAction,...newTarget}=fresh;
+ return JSON.stringify(oldTarget)===JSON.stringify(newTarget);
+}
+export function bulkFailureSolution(message,uncertain=false){
+ const m=folded(message);
+ if(uncertain)return {code:'verify_campaign',text:'Consultar a campanha novamente antes de reenviar. Não repetir automaticamente.'};
+ if(/previa mudou|previa expirada|autorizacao invalida|alteracao ja em curso/.test(m))return {code:'revalidate',text:'Revalidar com os dados atuais e executar somente os SKUs ainda pendentes. Os descontos já confirmados não serão reenviados.'};
+ if(/catalogo wedrop antigo|custo ou vinculo|vinculo wedrop|ean wedrop mudou/.test(m))return {code:'supplier',text:'Atualizar o catálogo WeDrop com o arquivo recente, conferir o vínculo e recalcular se o custo mudou. Depois revalidar.'};
+ if(/estoque|wedrop:/.test(m))return {code:'stock',text:'Conferir a disponibilidade real no fornecedor e na Shopee. Sincronizar apenas quantidade comprovada; revalidar quando houver estoque.'};
+ if(/ean|sku duplicado|sku nao localizado|modelo|anuncio\/sku/.test(m))return {code:'identity',text:'Conferir SKU, EAN, modelo e variação no cadastro. Corrigir somente após identificar o produto exato e revalidar.'};
+ if(/margem|lucro liquido/.test(m))return {code:'price',text:'Recalcular o preço promocional para respeitar a margem e o lucro mínimo. Importar o preço corrigido; não reduzir a proteção.'};
+ if(/preco original mudou/.test(m))return {code:'original_price',text:'Atualizar o preço original na planilha com o valor atual da Shopee e recalcular o desconto sem elevar artificialmente o preço cheio.'};
+ if(/revisao comercial|preco acima/.test(m))return {code:'market',text:'Conferir a referência de mercado e autorizar individualmente, se desejado.'};
+ if(/promocao invalida|encerrada/.test(m))return {code:'campaign',text:'Selecionar uma campanha ativa ou agendada e revalidar.'};
+ return {code:'review',text:'Conferir a mensagem da API e revalidar antes de tentar novamente. Nenhum bloqueio técnico será ignorado.'};
+}
 export function registerBulkDiscountRoutes(app,deps){
  const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret,findExactCatalogSku,findLiveShopeeSku}=deps;
  const locks=deps.locks||new Set();
@@ -193,7 +216,7 @@ export function registerBulkDiscountRoutes(app,deps){
     const resolved=await resolve(ctx,source);row=resolved.row;display=resolved.display;
     const snapshot=await inspect(ctx,row,discountId,report);
     results.push({row,display,calc:snapshot.calc,ready:true,marketReview:snapshot.marketReview,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
-   }catch(e){results.push({row,display,calc,ready:false,marketReview:bulkMarketReview(row),error:String(e.message||e).slice(0,350)});}
+   }catch(e){results.push({row,display,calc,ready:false,marketReview:bulkMarketReview(row),solution:bulkFailureSolution(e.message||e),error:String(e.message||e).slice(0,350)});}
     report({done:results.length,approved:results.filter(x=>x.ready&&(!x.marketReview?.required||x.action==='already')).length,review:results.filter(x=>x.ready&&x.marketReview?.required&&x.action!=='already').length,blocked:results.filter(x=>!x.ready).length});}
    report({stage:'Validação concluída; nenhum desconto enviado',finished:true,sku:null});res.json({ok:true,results});
   }catch(e){report({stage:'Validação interrompida',finished:true,failed:true});res.status(400).json({error:String(e.message||e).slice(0,350)});}
@@ -211,7 +234,9 @@ export function registerBulkDiscountRoutes(app,deps){
    const resolved=await resolve(ctx,approved.row);
    const fresh=await inspect(ctx,resolved.row,approved.discountId,report);
    const {expiresAt,nonce,...original}=approved;
-   if(JSON.stringify(fresh)!==JSON.stringify(original))throw Error('Prévia mudou. Importe e valide novamente.');
+   const changed=JSON.stringify(fresh)!==JSON.stringify(original);
+   if(changed&&!canRefreshSiblingPreview(original,fresh))throw Error('Prévia mudou. Preço, estoque, custo, campanha ou condições do alvo precisam de nova validação.');
+   if(changed)report({stage:'Variações da campanha atualizadas automaticamente; preservando os descontos já existentes'});
    if(fresh.action!=='already'&&fresh.marketReview.required&&req.body.marketOverride!==true)throw Error('Revisão comercial: autorize explicitamente o preço acima da referência para este SKU.');
    if(fresh.action==='already'){report({stage:'Desconto já confirmado na campanha',done:1,finished:true,verified:true});return res.json({ok:true,verified:true,status:'already'});}
    const r=fresh.row,entry={item_id:Number(r.itemId),...(fresh.effectiveModelId==='0'?{item_promotion_price:r.price}:{model_list:[...fresh.otherModels,{model_id:Number(fresh.effectiveModelId),model_promotion_price:r.price}]}),...(fresh.action==='add'?{purchase_limit:0}:{})};
@@ -225,8 +250,8 @@ export function registerBulkDiscountRoutes(app,deps){
    const actual=fresh.effectiveModelId==='0'?member?.item_promotion_price:member?.model_list?.find(m=>str(m.model_id)===fresh.effectiveModelId)?.model_promotion_price;
    if(!Number.isFinite(Number(actual))||cents(actual)!==cents(r.price))throw Error('Leitura posterior ainda não confirmou o preço.');
    if(fresh.effectiveModelId!=='0'){const expected=[...fresh.otherModels,{model_id:Number(fresh.effectiveModelId),model_promotion_price:r.price}];const observed=member?.model_list||[];if(observed.length!==expected.length||!expected.every(m=>observed.some(o=>str(o.model_id)===str(m.model_id)&&cents(o.model_promotion_price)===cents(m.model_promotion_price))))throw Error('Leitura posterior não confirmou a preservação das demais variações.');}
-   report({stage:'Desconto confirmado pela Shopee',done:1,finished:true,verified:true});res.json({ok:true,verified:true,status:'verified',sku:r.sku,price:r.price});
-  }catch(e){report({stage:attempted?'Envio sem confirmação; conferir campanha':'Bloqueado antes do envio',done:1,finished:true,failed:true,uncertain:attempted});res.status(attempted?409:400).json({ok:false,uncertain:attempted,error:String(e.message||e).slice(0,350)+(attempted?' Confira a campanha antes de repetir.':' Nenhum envio realizado.')});}
+   report({stage:'Desconto confirmado pela Shopee',done:1,finished:true,verified:true});res.json({ok:true,verified:true,status:'verified',sku:r.sku,price:r.price,autoResolved:changed});
+  }catch(e){report({stage:attempted?'Envio sem confirmação; conferir campanha':'Bloqueado antes do envio',done:1,finished:true,failed:true,uncertain:attempted});res.status(attempted?409:400).json({ok:false,uncertain:attempted,solution:bulkFailureSolution(e.message||e,attempted),error:String(e.message||e).slice(0,350)+(attempted?' Confira a campanha antes de repetir.':' Nenhum envio realizado.')});}
   finally{if(acquired)locks.delete(lock);}
  });
 }
