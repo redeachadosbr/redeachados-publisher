@@ -138,15 +138,19 @@ $('publish').onclick=async()=>{
 async function revalidatePending(skus){
  if(busy)return;
  const targets=new Set(skus||results.filter(x=>!x.published&&!x.running&&(x.done||!x.ready)).map(x=>x.row.sku));
+ const file=$('file').files[0],discountId=$('campaign').value.trim();
  if(!targets.size)return;
- if(!$('file').files[0]){status('Selecione novamente a planilha original.');return;}
- // Reconsulta o lote sem escrever na Shopee. Seleciona só os alvos
- // ainda pendentes e aprovados; nunca repete um desconto já confirmado.
- await $('preview').onclick();
- if(run?.kind!=='preview'||run.done!==run.total)return;
- for(const x of results)x.selected=targets.has(x.row.sku)&&eligible(x)&&!x.done;
- render();const n=results.filter(x=>x.selected).length;
- status(n?'Solução conferida: '+n+' SKU(s) pendente(s) selecionado(s). Confirme tarifas e pesquisa e clique em Publicar selecionados.':'Nenhum SKU pendente está liberado; confira as soluções ou os descontos já confirmados.');
+ if(!file||!discountId){status('Selecione novamente a planilha e a campanha.');return;}
+ busy=true;render();beginRun('preview',targets.size);
+ run.stage='Revalidando somente as pendências';showRun();
+ try{
+  await importSelectedSupplier();const xlsx=await base64(file),id=progressId();watchProgress(id,'preview');
+  const d=await call('preview',{discountId,xlsx,skus:[...targets],progressId:id});endPoll();
+  if(d.supplierSync)supplierStatus(d.supplierSync.refreshed?'Feed WeDrop atualizado automaticamente.':d.supplierSync.reason||'Feed não atualizado.');
+  const updates=new Map(d.results.map(x=>[x.row.sku,{...x,selected:false,...(x.ready&&x.action==='already'?{published:true,done:true,message:'Já consta na campanha — preço confirmado pela API'}:{})}]));
+  results=results.map(x=>{const y=updates.get(x.row.sku);if(!y)return x;y.selected=eligible(y)&&!y.done;return y;});
+  const refreshed=[...updates.values()];run.total=targets.size;run.done=refreshed.length;run.confirmed=refreshed.filter(eligible).length;run.failed=refreshed.filter(x=>!x.ready).length;run.review=refreshed.filter(needsReview).length;run.state=run.failed||run.review?'warning':'complete';run.sku=null;run.stage='Revalidação das pendências concluída. Nenhum desconto enviado.';showRun();status('Revalidados '+refreshed.length+' SKU(s). As demais validações foram preservadas. Confira os selecionados e publique quando desejar.');
+ }catch(e){endPoll();run.state='warning';run.stage='Revalidação interrompida: '+e.message;showRun();status(e.message);}finally{endPoll();busy=false;render();}
 }
 $('retryPending').onclick=()=>revalidatePending();
 for(const id of ['fees','market'])$(id).onchange=sync;
