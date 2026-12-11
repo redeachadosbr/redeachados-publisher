@@ -76,16 +76,17 @@ async function loadSupplierStatus(){
 let uploadedSupplierFile=null;
 async function importSelectedSupplier(){
  const file=$('supplierFile').files[0];if(!file||file===uploadedSupplierFile)return false;
- if(file.size>4500000)throw Error('Catálogo excede o limite de 4,5 MB.');
+ if(file.size>4000000)throw Error('Catálogo excede o limite de 4 MB.');
  if(!confirm('Confirme que este é o catálogo ORIGINAL da WeDrop, recém-exportado, com disponibilidade e custo. A importação atualiza somente a base de fornecedor, sem publicar descontos.'))throw Error('Importação do catálogo cancelada.');
  supplierStatus('Lendo catálogo original WeDrop…');
  if(run?.kind==='preview'){run.stage='Importando catálogo original WeDrop';showRun();}
  const converted=await supplierRequest('convert-excel',{base64:await base64(file),fileName:file.name,purpose:'catalog'});
- if(typeof converted.csv!=='string'||!converted.csv.trim())throw Error('Conversão do catálogo não retornou os dados esperados.');
+ if(converted.recognizedLayout!==true||typeof converted.csv!=='string'||!converted.csv.trim())throw Error('Conversão do catálogo não retornou os dados esperados.');
  const inspected=await supplierRequest('preview',{csv:converted.csv});
  const headers=inspected.headers||inspected.preview?.headers||[];
- if(!headers.some(h=>/disponibilidade/i.test(String(h))))throw Error('O catálogo precisa conter a coluna Disponibilidade; não será presumido estoque.');
+ if(inspected.automaticLayout?.recognized!==true||!headers.some(h=>/disponibilidade/i.test(String(h))))throw Error('O catálogo precisa conter a coluna Disponibilidade; não será presumido estoque.');
  const d=await supplierRequest('auto/import',{csv:converted.csv,fileName:file.name});
+ if(!d.stockImported)throw Error('O importador não confirmou a disponibilidade; confira o catálogo original.');
  uploadedSupplierFile=file;
  supplierStatus('Catálogo importado: '+(d.sourceRows??'—')+' linhas · '+(d.changedCosts??'—')+' custos alterados. Revalidação automática dos SKUs.');
  return true;
