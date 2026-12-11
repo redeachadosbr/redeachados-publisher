@@ -171,13 +171,13 @@ export function registerBulkDiscountRoutes(app,deps){
   report({stage:'Conferindo custo, estoque e margem WeDrop'});
   const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
   const calc=bulkPrice(row,settings);
-  const supplier=await shopeePricingSupplierCost(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
-  if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost))throw Error('Custo ou vínculo WeDrop mudou. Refaça a planilha.');
   const fact=await readWeDropProduct(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
-  if(!fact||str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict)throw Error('Vínculo WeDrop não confirmado no catálogo sincronizado.');
+  if(!fact||!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000||Date.parse(fact.imported_at)>Date.now()+60000){const e=Error('Catálogo WeDrop antigo ou SKU sem fonte recente: sincronize antes de publicar.');e.code='WEDROP_STALE';throw e;}
+  if(str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict)throw Error('Vínculo WeDrop não confirmado no catálogo sincronizado.');
   if(str(fact.product_data?.ean)!==row.supplierEan)throw Error('EAN WeDrop mudou. Confira a identidade do produto.');
   if(folded(fact.product_data?.rawAvailability)!=='disponivel')throw Error('WeDrop: '+(str(fact.product_data?.rawAvailability)||'disponibilidade não confirmada')+'.');
-  if(!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000){const e=Error('Catálogo WeDrop antigo: sincronize antes de publicar.');e.code='WEDROP_STALE';throw e;}
+  const supplier=await shopeePricingSupplierCost(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
+  if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost))throw Error('Custo ou vínculo WeDrop mudou. Refaça a planilha.');
   report({stage:'Conferindo preço, EAN e estoque na Shopee'});
   const live=await readRetry(()=>shopeeLiveEditableItem(cfg,auth,row.itemId));
   if(str(live.item_status).toUpperCase()!=='NORMAL')throw Error('Anúncio não está ativo.');
