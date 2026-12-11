@@ -8,3 +8,28 @@ test('desconto >=40% preserva piso de 5% e imposto/Ads',()=>{const c=bulkPrice(r
 test('bloqueia EAN, status, concorrência e prejuízo',()=>{const c=bulkPrice(r,settings);for(const x of [{...r,shopeeEan:'12345678'},{...r,status:'BLOQUEAR: estoque Shopee zero'},{...r,reference:100}])assert.throws(()=>assertBulkCandidate(x,c));const x={...r,cost:190};assert.throws(()=>assertBulkCandidate(x,bulkPrice(x,settings)),/Margem/);});
 test('complementar preserva piso de 10% e despesas extras da conta',()=>{const x={...r,base:565.1,price:524.99,cost:319.99,reference:650};const c=bulkPrice(x,settings);assert.equal(c.floor,10);assert.ok(c.margin>=10);assert.doesNotThrow(()=>assertBulkCandidate(x,c));const expensive=bulkPrice(x,{...settings,couponPct:2,flashPct:3});assert.throws(()=>assertBulkCandidate(x,expensive));});
 test('importa abas reais, ignora publicação automática e bloqueia IDs duplicados',()=>{const book=XLSX.utils.book_new();const importRow={sku:r.sku,item_id:r.itemId,model_id:r.modelId,sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'};const detail={SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status};XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([importRow]),'Importacao');XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([detail]),'Analise');const encode=()=>XLSX.write(book,{type:'base64',bookType:'xlsx'});assert.equal(readBulkDiscountFile(encode())[0].sku,'3290');book.Sheets.Importacao=XLSX.utils.json_to_sheet([importRow,importRow]);assert.throws(()=>readBulkDiscountFile(encode()),/duplicado/);});
+
+test('integração simulada: ID padrão do Excel em anúncio sem variações, prévia e publicação conferida',async()=>{
+ const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
+ const book=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:r.itemId,model_id:r.modelId,sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'}]),'Importacao');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status}]),'Analise');
+ const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
+ const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
+ const id='12345',end=Math.floor(Date.now()/1000)+86400;
+ let writes=0,member=null;
+ const call=async(cfg,x)=>{
+  if(x.path.endsWith('/get_discount'))return {response:{discount_id:id,status:'upcoming',end_time:end,discount_name:'Teste',more:false,item_list:member?[member]:[]}};
+  if(x.path.endsWith('/add_discount_item')){writes++;assert.deepEqual(x.body.item_list,[{item_id:Number(r.itemId),item_promotion_price:r.price,purchase_limit:0}]);member=x.body.item_list[0];return {response:{count:1,error_list:[]}};}
+  throw Error('Rota inesperada '+x.path);
+ };
+ registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),secret:()=> 'testing_secret_not_production'});
+ async function invoke(path,body){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body},res);return {code,data};}
+ const preview=await invoke('preview',{discountId:id,xlsx:encoded});
+ assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);
+ const token=preview.data.results[0].token;
+ assert.equal((await invoke('execute',{token})).code,400);assert.equal(writes,0);
+ const sent=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});
+ assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(writes,1);
+ const repeated=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(repeated.code,400);assert.equal(writes,1);
+});
