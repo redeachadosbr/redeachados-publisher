@@ -50,7 +50,7 @@ function stock(obj){
 }
 export function registerBulkDiscountRoutes(app,deps){
  const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret}=deps;
- const locks=new Set();
+ const locks=deps.locks||new Set();
  function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
  async function inspect(ctx,row,discountId){
   const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
