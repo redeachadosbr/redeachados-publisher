@@ -39,7 +39,7 @@ export function readBulkDiscountFile(base64){
   const d=details.filter(a=>str(a.SKU)===sku);if(d.length!==1)throw Error('Análise ausente ou duplicada: '+sku);
   const a=d[0],base=money(r.preco_atual),price=money(r.preco_promocional);
   if(price>=base)throw Error('Desconto inválido: '+sku);
-  return {sku,itemId,modelId,shopeeSku,base,price,cost:money(a.Custo),supplierEan:str(a['EAN WeDrop']),shopeeEan:str(a['EAN Shopee']),reference:money(a['Preço referência']),status:str(r.status_validacao),analysisStatus:str(a.Status),marketNote:str(a['Observação mercado']).slice(0,300),title:str(a.Produto||a['Nome do produto']||r.titulo||r.produto).slice(0,220)};
+  return {sku,itemId,modelId,shopeeSku,base,price,cost:money(a.Custo),supplierEan:str(a['EAN WeDrop']),shopeeEan:str(a['EAN Shopee']),reference:money(a['Preço referência']),status:str(r.status_validacao),analysisStatus:str(a.Status),marketNote:str(a['Observação mercado']).slice(0,300),minProfit: str(a['Lucro mínimo (R$)'])?money(a['Lucro mínimo (R$)']):0,title:str(a.Produto||a['Nome do produto']||r.titulo||r.produto).slice(0,220)};
  });
 }
 export function bulkPrice(row,settings){
@@ -52,17 +52,21 @@ export function bulkPrice(row,settings){
  return {pct,floor,profit:calc.profit,margin:calc.marginPct,checkout:calc.finalPrice,
   fees:{commission:calc.commission,fixedFee:calc.fixedFee,cpfExtra:calc.cpfExtra,tax:calc.tax,ads:calc.ads,flash:calc.flash,shipping:calc.shipping,packing:calc.packing,coupon:calc.couponDiscount}};
 }
-export function assertBulkCandidate(row,calc){
+export function bulkMarketReview(row){const diff=(cents(row.price)-cents(row.reference))/100;return {required:diff>0||row.status==='PENDENTE: preço acima do mercado',reference:row.reference,diff,pct:100*diff/row.reference,note:row.marketNote||''};}
+export function assertBulkCandidate(row,calc,{allowMarketReview=false}={}){
  if(row.analysisStatus!==row.status)throw Error('Status das duas abas diverge. Confira a planilha.');
  // Os estados do Excel são fotografias antigas, não substituem a API.
  // Somente avisos conhecidos e verificáveis automaticamente são reavaliados.
- const historical=new Set(['VALIDAR API: candidato','BLOQUEAR: EAN divergente','BLOQUEAR: estoque Shopee zero','BLOQUEAR: sem estoque nas duas bases','BLOQUEAR: EAN ausente; concorrente abaixo do piso']);
+ const historical=new Set(['VALIDAR API: candidato','BLOQUEAR: EAN divergente','BLOQUEAR: estoque Shopee zero','BLOQUEAR: sem estoque nas duas bases','BLOQUEAR: EAN ausente; concorrente abaixo do piso','PENDENTE: preço acima do mercado']);
  if(!historical.has(row.status))throw Error('Pendência manual da planilha: '+row.status);
  if(!/^\d{8,14}$/.test(row.supplierEan))throw Error('EAN do fornecedor inválido.');
- if(row.price>row.reference)throw Error('Preço acima da referência de mercado.');
+ if(bulkMarketReview(row).required&&!allowMarketReview)throw Error('Preço acima da referência de mercado.');
  // Preço de campanha importado mantém centavos exatos (ex.: 50% sobre R$449,90).
  // A margem financeira e o limite do mercado continuam obrigatórios.
  if(!(calc.profit>0&&calc.margin+0.000001>=calc.floor))throw Error('Margem abaixo do piso: '+calc.margin.toFixed(2)+'%.');
+ // Piso em reais solicitado para os dois produtos desta campanha; não pode ser dispensado pela revisão comercial.
+ const minProfit=Math.max(Number(row.minProfit)||0,['3686','3724'].includes(row.sku)?80:0);
+ if(cents(calc.profit)<cents(minProfit))throw Error('Lucro líquido abaixo do mínimo de R$ '+minProfit.toFixed(2)+'.');
 }
 function stock(obj){
  const v=obj?.stock_info_v2?.summary_info;
@@ -148,7 +152,7 @@ export function registerBulkDiscountRoutes(app,deps){
   const identityEan=liveEan||row.shopeeEan;
   const priceInfo=target.price_info?.[0]||{};
   if(priceInfo.currency&&str(priceInfo.currency).toUpperCase()!=='BRL')throw Error('Moeda não é BRL.');
-  assertBulkCandidate(row,calc);
+  assertBulkCandidate(row,calc,{allowMarketReview:true});
   const original=money(priceInfo.original_price??target.original_price);
   if(cents(original)!==cents(row.base))throw Error('Preço original mudou. Recalcule desconto sem alterar o preço cheio.');
   report({stage:'Consultando itens e variações da campanha'});
@@ -164,7 +168,7 @@ export function registerBulkDiscountRoutes(app,deps){
   }
   const existingPrice=existing?(effectiveModelId==='0'?Number(existing.item_promotion_price):Number(existing.model_list?.find(m=>str(m.model_id)===effectiveModelId)?.model_promotion_price)):null;
   const action=!existing?'add':Number.isFinite(existingPrice)&&cents(existingPrice)===cents(row.price)?'already':'update';
-  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,action,effectiveModelId,identityEan,otherModels,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
+  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,marketReview:bulkMarketReview(row),action,effectiveModelId,identityEan,otherModels,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
  }
  app.post('/api/shopee/bulk-discounts/campaigns',mustLogin,requireWeDropAdmin,async(req,res)=>{
   if(!origin(req,res))return;
@@ -188,9 +192,9 @@ export function registerBulkDiscountRoutes(app,deps){
     calc=bulkPrice(row,await shopeePricingPreferences(ctx.auth.shopId));
     const resolved=await resolve(ctx,source);row=resolved.row;display=resolved.display;
     const snapshot=await inspect(ctx,row,discountId,report);
-    results.push({row,display,calc:snapshot.calc,ready:true,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
-   }catch(e){results.push({row,display,calc,ready:false,error:String(e.message||e).slice(0,350)});}
-    report({done:results.length,approved:results.filter(x=>x.ready).length,blocked:results.filter(x=>!x.ready).length});}
+    results.push({row,display,calc:snapshot.calc,ready:true,marketReview:snapshot.marketReview,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
+   }catch(e){results.push({row,display,calc,ready:false,marketReview:bulkMarketReview(row),error:String(e.message||e).slice(0,350)});}
+    report({done:results.length,approved:results.filter(x=>x.ready&&(!x.marketReview?.required||x.action==='already')).length,review:results.filter(x=>x.ready&&x.marketReview?.required&&x.action!=='already').length,blocked:results.filter(x=>!x.ready).length});}
    report({stage:'Validação concluída; nenhum desconto enviado',finished:true,sku:null});res.json({ok:true,results});
   }catch(e){report({stage:'Validação interrompida',finished:true,failed:true});res.status(400).json({error:String(e.message||e).slice(0,350)});}
  });
@@ -208,8 +212,10 @@ export function registerBulkDiscountRoutes(app,deps){
    const fresh=await inspect(ctx,resolved.row,approved.discountId,report);
    const {expiresAt,nonce,...original}=approved;
    if(JSON.stringify(fresh)!==JSON.stringify(original))throw Error('Prévia mudou. Importe e valide novamente.');
+   if(fresh.action!=='already'&&fresh.marketReview.required&&req.body.marketOverride!==true)throw Error('Revisão comercial: autorize explicitamente o preço acima da referência para este SKU.');
    if(fresh.action==='already'){report({stage:'Desconto já confirmado na campanha',done:1,finished:true,verified:true});return res.json({ok:true,verified:true,status:'already'});}
    const r=fresh.row,entry={item_id:Number(r.itemId),...(fresh.effectiveModelId==='0'?{item_promotion_price:r.price}:{model_list:[...fresh.otherModels,{model_id:Number(fresh.effectiveModelId),model_promotion_price:r.price}]}),...(fresh.action==='add'?{purchase_limit:0}:{})};
+   if(fresh.marketReview.required)console.info('[bulk-discount-market-override]',JSON.stringify({at:new Date().toISOString(),shopId:fresh.shopId,sku:r.sku,itemId:r.itemId,modelId:r.modelId,discountId:fresh.discountId,price:r.price,reference:fresh.marketReview.reference,diff:fresh.marketReview.diff,profit:fresh.calc.profit}));
    attempted=true;report({stage:'Enviando desconto à Shopee'});
    const out=await callShopeeShopApi(ctx.cfg,{path:'/api/v2/discount/'+(fresh.action==='add'?'add_discount_item':'update_discount_item'),method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body:{discount_id:Number(fresh.discountId),item_list:[entry]}});
    if(out.response?.error_list?.length)throw Error('Shopee recusou o desconto.');

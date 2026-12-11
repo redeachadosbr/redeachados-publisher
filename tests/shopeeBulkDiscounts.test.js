@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from '@stackline/xlsx';
-import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual} from '../shopeeBulkDiscounts.js';
+import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual,bulkMarketReview} from '../shopeeBulkDiscounts.js';
 const settings={sellerType:'cnpj',commissionRates:[20,14,14,14],fixedFees:[4.5,16,20,26],taxPct:5,adsPct:5,couponPct:0,flashPct:0,shipping:0,packing:0};
 const r={sku:'3290',itemId:'58219275571',modelId:'169731846158',shopeeSku:'3290',base:285.99,price:171.59,cost:99.99,supplierEan:'7908901501615',shopeeEan:'7908901501615',reference:192.9,status:'VALIDAR API: candidato',analysisStatus:'VALIDAR API: candidato'};
 test('desconto >=40% preserva piso de 5% e imposto/Ads',()=>{const c=bulkPrice(r,settings);assert.ok(c.pct>=40);assert.equal(c.floor,5);assert.ok(c.margin>=5);assert.doesNotThrow(()=>assertBulkCandidate(r,c));assert.equal(c.fees.tax,8.58);assert.equal(c.fees.ads,8.58);});
@@ -13,7 +13,7 @@ test('integração simulada: ID padrão do Excel em anúncio sem variações, pr
  const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
  const book=XLSX.utils.book_new();
  XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:'',model_id:'',sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:'BLOQUEAR: EAN divergente',publicar:'NAO'}]),'Importacao');
- XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':'7892556043531','Preço referência':r.reference,Status:'BLOQUEAR: EAN divergente'}]),'Analise');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':'7892556043531','Preço referência':150,Status:'BLOQUEAR: EAN divergente'}]),'Analise');
  const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
  const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
  const id='12345',end=Math.floor(Date.now()/1000)+86400;
@@ -26,11 +26,13 @@ test('integração simulada: ID padrão do Excel em anúncio sem variações, pr
  registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_name:'Bicicleta de equilíbrio',image:{image_url_list:['https://example.com/bicicleta.jpg']},item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:'0'}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
  async function invoke(path,body,sessionID='test-session'){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body,sessionID},res);return {code,data};}
  const progressId='test-preview-00000001';const preview=await invoke('preview',{discountId:id,xlsx:encoded,progressId});
- const previewProgress=(await invoke('progress',{progressId})).data.progress;assert.equal(previewProgress.finished,true);assert.equal(previewProgress.done,1);assert.equal(previewProgress.approved,1);assert.equal((await invoke('progress',{progressId},'other-session')).data.progress,null);
+ const previewProgress=(await invoke('progress',{progressId})).data.progress;assert.equal(previewProgress.finished,true);assert.equal(previewProgress.done,1);assert.equal(previewProgress.approved,0);assert.equal(previewProgress.review,1);assert.equal((await invoke('progress',{progressId},'other-session')).data.progress,null);
  assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);assert.equal(preview.data.results[0].row.itemId,r.itemId);assert.equal(preview.data.results[0].row.modelId,'0');assert.equal(preview.data.results[0].display.title,'Bicicleta de equilíbrio');assert.equal(preview.data.results[0].display.imageUrl,'https://example.com/bicicleta.jpg');assert.equal(preview.data.results[0].display.liveStock,10);assert.equal(preview.data.results[0].display.listingUrl,'https://shopee.com.br/product/852701218/'+r.itemId);
+ assert.equal(preview.data.results[0].marketReview.required,true);assert.equal(preview.data.results[0].marketReview.diff,21.59);
  const token=preview.data.results[0].token;
+ const denied=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(denied.code,400);assert.match(denied.data.error,/Revisão comercial/);assert.equal(writes,0);
  assert.equal((await invoke('execute',{token})).code,400);assert.equal(writes,0);
- const executionId='test-execute-00000001';const sent=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true,progressId:executionId});
+ const executionId='test-execute-00000001';const sent=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true,marketOverride:true,progressId:executionId});
  const executionProgress=(await invoke('progress',{progressId:executionId})).data.progress;assert.equal(executionProgress.verified,true);assert.equal(executionProgress.done,1);assert.equal(executionProgress.finished,true);
  assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(writes,1);
  const repeated=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(repeated.code,400);assert.equal(writes,1);
@@ -69,3 +71,5 @@ test('miniatura real: prefere imagem da variação e identifica foto do anúncio
 });
 
 test('avisos históricos de estoque e EAN são reavaliados, sem substituir a conferência ao vivo',()=>{for(const status of ['BLOQUEAR: estoque Shopee zero','BLOQUEAR: EAN divergente','BLOQUEAR: sem estoque nas duas bases']){const x={...r,status,analysisStatus:status,shopeeEan:'12345678'};assert.doesNotThrow(()=>assertBulkCandidate(x,bulkPrice(x,settings)));} const p={...r,base:449.9,price:224.95,cost:129.99,reference:419.9};assert.doesNotThrow(()=>assertBulkCandidate(p,bulkPrice(p,settings)));});
+
+test('liberação comercial não dispensa margem, identidade ou lucro mínimo em reais',()=>{const x={...r,reference:150,status:'PENDENTE: preço acima do mercado',analysisStatus:'PENDENTE: preço acima do mercado'};assert.equal(bulkMarketReview(x).diff,21.59);assert.throws(()=>assertBulkCandidate(x,bulkPrice(x,settings)),/mercado/);assert.doesNotThrow(()=>assertBulkCandidate(x,bulkPrice(x,settings),{allowMarketReview:true}));for(const y of [{...x,cost:190},{...x,supplierEan:'123'},{...x,sku:'3686',minProfit:80}])assert.throws(()=>assertBulkCandidate(y,bulkPrice(y,settings),{allowMarketReview:true}));});
