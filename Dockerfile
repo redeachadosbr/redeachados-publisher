@@ -91,3 +91,6 @@ RUN node --check chrome-extension-chatgpt/background.js && node --check chrome-e
 RUN node --check shopeeSessionStore.js && node --check shopeeManualVideo.js && node --check server.js && node --test tests/shopee-quota-protection.test.js
 
 RUN node --check neonRuntime.js && node --test tests/neon-runtime.test.js
+
+# Descontos em massa: impedir deploy se os novos testes falharem.
+RUN node --check shopeeBulkDiscounts.js && node --check public/bulk-discounts.js && node --test tests/shopeeBulkDiscounts.test.js

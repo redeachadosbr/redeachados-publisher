@@ -1,0 +1,129 @@
+import * as XLSX from '@stackline/xlsx';
+import {calculateShopeeSale,normalizeShopeePricingSettings} from './shopeePricing.js';
+import {readDiscountPages,promotionMember,signDiscountPreview,verifyDiscountPreview} from './shopeeDiscountPublish.js';
+const cents=v=>Math.round(Number(v)*100);
+const ident=v=>{const s=String(v??'').trim();if(!/^\d{1,16}$/.test(s)||!Number.isSafeInteger(Number(s)))throw Error('ID inválido');return s;};
+const str=v=>String(v??'').trim();
+const money=v=>{const n=Number(v);if(!Number.isFinite(n)||n<=0||n>100000)throw Error('Preço/custo inválido');return cents(n)/100;};
+const folded=v=>str(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+export function readBulkDiscountFile(base64){
+ if(typeof base64!=='string'||base64.length>2000000||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw Error('Excel inválido ou acima de 1,5 MB.');
+ const buf=Buffer.from(base64,'base64');if(buf[0]!==80||buf[1]!==75)throw Error('Use um arquivo XLSX.');
+ const book=XLSX.read(buf,{type:'buffer',sheetRows:102,bookVBA:false,bookProps:false});
+ const sheet=name=>{const s=book.Sheets[name];if(!s)throw Error('Aba obrigatória ausente: '+name);return XLSX.utils.sheet_to_json(s,{raw:true,defval:''});};
+ const rows=sheet('Importacao'),details=sheet('Analise');
+ if(!rows.length||rows.length>100)throw Error('Importe de 1 a 100 registros.');
+ const seen=new Set();
+ return rows.map(r=>{
+  const sku=str(r.sku),itemId=ident(r.item_id),modelId=ident(r.model_id),shopeeSku=str(r.sku_shopee);
+  if(!sku||!shopeeSku||sku.length>120||shopeeSku.length>120)throw Error('SKU inválida.');
+  const key=itemId+':'+modelId;if(seen.has(key))throw Error('Modelo duplicado: '+key);seen.add(key);
+  const d=details.filter(a=>str(a.SKU)===sku);if(d.length!==1)throw Error('Análise ausente ou duplicada: '+sku);
+  const a=d[0],base=money(r.preco_atual),price=money(r.preco_promocional);
+  if(price>=base)throw Error('Desconto inválido: '+sku);
+  return {sku,itemId,modelId,shopeeSku,base,price,cost:money(a.Custo),supplierEan:str(a['EAN WeDrop']),shopeeEan:str(a['EAN Shopee']),reference:money(a['Preço referência']),status:str(r.status_validacao),analysisStatus:str(a.Status),marketNote:str(a['Observação mercado']).slice(0,300)};
+ });
+}
+export function bulkPrice(row,settings){
+ // Não confiar na margem do Excel. Usar as tarifas e despesas configuradas na conta,
+ // mantendo pelo menos 5% de imposto e 5% de reserva para Ads.
+ const config=normalizeShopeePricingSettings({...settings,discountPct:0,
+  taxPct:Math.max(5,Number(settings.taxPct)||0),adsPct:Math.max(5,Number(settings.adsPct)||0)});
+ const pct=100*(1-row.price/row.base),floor=pct>=39.99999?5:10;
+ const calc=calculateShopeeSale(cents(row.price),config,cents(row.cost));
+ return {pct,floor,profit:calc.profit,margin:calc.marginPct,checkout:calc.finalPrice,
+  fees:{commission:calc.commission,fixedFee:calc.fixedFee,cpfExtra:calc.cpfExtra,tax:calc.tax,ads:calc.ads,flash:calc.flash,shipping:calc.shipping,packing:calc.packing,coupon:calc.couponDiscount}};
+}
+export function assertBulkCandidate(row,calc){
+ if(row.status!=='VALIDAR API: candidato'||row.analysisStatus!==row.status)throw Error('Bloqueio da planilha: '+row.status);
+ if(!/^\d{8,14}$/.test(row.supplierEan)||row.supplierEan!==row.shopeeEan)throw Error('EAN ausente ou divergente.');
+ if(row.price>row.reference)throw Error('Preço acima da referência de mercado.');
+ if(![0,9].includes(cents(row.price)%10))throw Error('Preço fora da regra de centavos 0/9. Revise na planilha.');
+ if(!(calc.profit>0&&calc.margin+0.000001>=calc.floor))throw Error('Margem abaixo do piso: '+calc.margin.toFixed(2)+'%.');
+}
+function stock(obj){
+ const v=obj?.stock_info_v2?.summary_info;
+ const n=v?.total_available_stock??obj?.stock_info_v2?.total_available_stock;
+ if(n!==undefined&&n!==null&&n!==''&&Number.isFinite(Number(n)))return Number(n);
+ const a=obj?.stock_info;if(Array.isArray(a)&&a.length&&a.every(x=>x.normal_stock!==undefined&&Number.isFinite(Number(x.normal_stock))))return a.reduce((s,x)=>s+Number(x.normal_stock),0);
+ return null;
+}
+export function registerBulkDiscountRoutes(app,deps){
+ const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,secret}=deps;
+ const locks=deps.locks||new Set();
+ function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
+ async function inspect(ctx,row,discountId){
+  const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
+  const calc=bulkPrice(row,settings);assertBulkCandidate(row,calc);
+  const supplier=await shopeePricingSupplierCost(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
+  if(str(supplier.supplierSku)!==row.sku||cents(supplier.unitCost)!==cents(row.cost))throw Error('Custo ou vínculo WeDrop mudou. Refaça a planilha.');
+  const fact=await readWeDropProduct(auth.shopId,{sku:row.shopeeSku,itemId:row.itemId,modelId:row.modelId});
+  if(!fact||str(fact.supplier_sku)!==row.sku||fact.product_data?.conflict||folded(fact.product_data?.rawAvailability)!=='disponivel'||str(fact.product_data?.ean)!==row.supplierEan)throw Error('Estoque/EAN do fornecedor não confirmado no catálogo sincronizado.');
+  if(!Number.isFinite(Date.parse(fact.imported_at))||Date.now()-Date.parse(fact.imported_at)>48*3600000)throw Error('Catálogo WeDrop antigo: sincronize antes de publicar.');
+  const live=await shopeeLiveEditableItem(cfg,auth,row.itemId);
+  if(str(live.item_status).toUpperCase()!=='NORMAL')throw Error('Anúncio não está ativo.');
+  let target=live,models=[],effectiveModelId='0';
+  if(live.has_model===true){
+   const reply=await callShopeeShopApi(cfg,{path:'/api/v2/product/get_model_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{item_id:Number(row.itemId)}});
+   models=reply.response?.model||[];
+   target=models.find(m=>str(m.model_id)===row.modelId&&(str(m.model_sku)===row.shopeeSku||(!str(m.model_sku)&&models.length===1&&str(live.item_sku)===row.shopeeSku)));
+   if(!target)throw Error('Modelo/SKU não confirmado na Shopee.');
+   // Evitar substituir acidentalmente descontos de outras variações.
+   if(models.length!==1)throw Error('Anúncio com múltiplas variações: use a validação de todas as cores/modelos no fluxo existente.');
+   effectiveModelId=row.modelId;
+  }else if(live.has_model!==false||str(live.item_sku)!==row.shopeeSku)throw Error('Anúncio/SKU não confirmado.');
+  // Exportação da Shopee traz ID do modelo padrão até para anúncio sem variações.
+  // Se a API confirma has_model=false, o item_id e item_sku determinam o alvo;
+  // a API de desconto exige item_promotion_price, não model_list.
+  if(stock(target)===null||stock(target)<=0)throw Error('Estoque Shopee não confirmado ou zerado.');
+  const liveEan=str(target.gtin_code??target.ean??target.gtin??(models.length<=1?live.gtin_code:''));
+  if(liveEan&&liveEan!==row.supplierEan)throw Error('EAN atual diverge do fornecedor.');
+  const priceInfo=target.price_info?.[0]||{};
+  if(priceInfo.currency&&str(priceInfo.currency).toUpperCase()!=='BRL')throw Error('Moeda não é BRL.');
+  const original=money(priceInfo.original_price??target.original_price);
+  if(cents(original)!==cents(row.base))throw Error('Preço original mudou. Recalcule desconto sem alterar o preço cheio.');
+  const {record,pages}=await readDiscountPages(callShopeeShopApi,{cfg,auth,discountId});
+  if(!['ongoing','upcoming'].includes(folded(record.status))||Number(record.end_time)<=Date.now()/1000)throw Error('Promoção inválida ou encerrada.');
+  const existing=promotionMember(pages,row.itemId);
+  if(existing&&effectiveModelId!=='0'&&(!Array.isArray(existing.model_list)||existing.model_list.some(m=>str(m.model_id)!==effectiveModelId)))throw Error('Promoção contém outros modelos. Nada será sobrescrito.');
+  const existingPrice=existing?(effectiveModelId==='0'?Number(existing.item_promotion_price):Number(existing.model_list?.find(m=>str(m.model_id)===effectiveModelId)?.model_promotion_price)):null;
+  const action=!existing?'add':Number.isFinite(existingPrice)&&cents(existingPrice)===cents(row.price)?'already':'update';
+  return {kind:'bulk_discount_v1',shopId:str(auth.shopId),row,discountId,calc,action,effectiveModelId,existingPrice:Number.isFinite(existingPrice)?existingPrice:null,original,stock:stock(target),promotionEnd:Number(record.end_time),promotionName:str(record.discount_name)};
+ }
+ app.post('/api/shopee/bulk-discounts/preview',mustLogin,requireWeDropAdmin,async(req,res)=>{
+  if(!origin(req,res))return;
+  try{
+   const discountId=ident(req.body.discountId),rows=readBulkDiscountFile(req.body.xlsx),ctx=await getValidAuth(req),results=[];
+   if(rows.length>25)throw Error('Use lotes de até 25 SKUs por conferência.');
+   for(const row of rows){try{
+    const snapshot=await inspect(ctx,row,discountId);
+    results.push({row,calc:snapshot.calc,ready:true,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
+   }catch(e){results.push({row,ready:false,error:String(e.message||e).slice(0,350)});}}
+   res.json({ok:true,results});
+  }catch(e){res.status(400).json({error:String(e.message||e).slice(0,350)});}
+ });
+ app.post('/api/shopee/bulk-discounts/execute',mustLogin,requireWeDropAdmin,async(req,res)=>{
+  if(!origin(req,res))return;
+  if(req.body.confirm!==true||req.body.feesConfirmed!==true||req.body.marketConfirmed!==true)return res.status(400).json({error:'Confirme tarifas, pesquisa, preço e publicação.'});
+  let lock,acquired=false,attempted=false;
+  try{
+   const ctx=await getValidAuth(req),approved=verifyDiscountPreview(req.body.token,secret(),ctx.auth.shopId);
+   if(approved.kind!=='bulk_discount_v1')throw Error('Autorização inválida.');
+   lock=[approved.shopId,approved.row.itemId,approved.discountId].join(':');if(locks.has(lock))throw Error('Alteração já em curso.');locks.add(lock);acquired=true;
+   const fresh=await inspect(ctx,approved.row,approved.discountId);
+   const {expiresAt,nonce,...original}=approved;
+   if(JSON.stringify(fresh)!==JSON.stringify(original))throw Error('Prévia mudou. Importe e valide novamente.');
+   if(fresh.action==='already')return res.json({ok:true,verified:true,status:'already'});
+   const r=fresh.row,entry={item_id:Number(r.itemId),...(fresh.effectiveModelId==='0'?{item_promotion_price:r.price}:{model_list:[{model_id:Number(fresh.effectiveModelId),model_promotion_price:r.price}]}),...(fresh.action==='add'?{purchase_limit:0}:{})};
+   attempted=true;
+   const out=await callShopeeShopApi(ctx.cfg,{path:'/api/v2/discount/'+(fresh.action==='add'?'add_discount_item':'update_discount_item'),method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body:{discount_id:Number(fresh.discountId),item_list:[entry]}});
+   if(out.response?.error_list?.length)throw Error('Shopee recusou o desconto.');
+   const check=await readDiscountPages(callShopeeShopApi,{...ctx,discountId:fresh.discountId});
+   const member=promotionMember(check.pages,r.itemId);
+   const actual=fresh.effectiveModelId==='0'?member?.item_promotion_price:member?.model_list?.find(m=>str(m.model_id)===fresh.effectiveModelId)?.model_promotion_price;
+   if(!Number.isFinite(Number(actual))||cents(actual)!==cents(r.price))throw Error('Leitura posterior ainda não confirmou o preço.');
+   res.json({ok:true,verified:true,status:'verified',sku:r.sku,price:r.price});
+  }catch(e){res.status(attempted?409:400).json({ok:false,uncertain:attempted,error:String(e.message||e).slice(0,350)+(attempted?' Confira a campanha antes de repetir.':' Nenhum envio realizado.')});}
+  finally{if(acquired)locks.delete(lock);}
+ });
+}
