@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as XLSX from '@stackline/xlsx';
-import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual,bulkMarketReview,canRefreshSiblingPreview,bulkFailureSolution} from '../shopeeBulkDiscounts.js';
+import {readBulkDiscountFile,bulkPrice,assertBulkCandidate,bulkProductVisual,bulkMarketReview,canRefreshSiblingPreview,bulkFailureSolution,discountWritePlan,bulkApiRejection} from '../shopeeBulkDiscounts.js';
 const settings={sellerType:'cnpj',commissionRates:[20,14,14,14],fixedFees:[4.5,16,20,26],taxPct:5,adsPct:5,couponPct:0,flashPct:0,shipping:0,packing:0};
 const r={sku:'3290',itemId:'58219275571',modelId:'169731846158',shopeeSku:'3290',base:285.99,price:171.59,cost:99.99,supplierEan:'7908901501615',shopeeEan:'7908901501615',reference:192.9,status:'VALIDAR API: candidato',analysisStatus:'VALIDAR API: candidato'};
 test('desconto >=40% preserva piso de 5% e imposto/Ads',()=>{const c=bulkPrice(r,settings);assert.ok(c.pct>=40);assert.equal(c.floor,5);assert.ok(c.margin>=5);assert.doesNotThrow(()=>assertBulkCandidate(r,c));assert.equal(c.fees.tax,8.58);assert.equal(c.fees.ads,8.58);});
@@ -75,4 +75,31 @@ test('avisos históricos de estoque e EAN são reavaliados, sem substituir a con
 
 test('liberação comercial não dispensa margem, identidade ou lucro mínimo em reais',()=>{const x={...r,reference:150,status:'PENDENTE: preço acima do mercado',analysisStatus:'PENDENTE: preço acima do mercado'};assert.equal(bulkMarketReview(x).diff,21.59);assert.throws(()=>assertBulkCandidate(x,bulkPrice(x,settings)),/mercado/);assert.doesNotThrow(()=>assertBulkCandidate(x,bulkPrice(x,settings),{allowMarketReview:true}));for(const y of [{...x,cost:190},{...x,supplierEan:'123'},{...x,sku:'3686',minProfit:80}])assert.throws(()=>assertBulkCandidate(y,bulkPrice(y,settings),{allowMarketReview:true}));});
 
-test('rebase somente de outras variações; não modifica preço, custo, estoque ou alvo aprovado',()=>{const before={kind:'bulk_discount_v1',row:{sku:'37091',price:280.48,cost:169.99},effectiveModelId:'149556759966',existingPrice:null,action:'add',otherModels:[],stock:100,calc:{profit:15.05},discountId:'12'};const after={...before,action:'update',otherModels:[{model_id:149556759965,model_promotion_price:280.48}]};assert.equal(canRefreshSiblingPreview(before,after),true);for(const changed of [{...after,row:{...after.row,price:290}},{...after,stock:99},{...after,calc:{profit:14}},{...after,existingPrice:299},{...after,discountId:'13'},{...after,effectiveModelId:'0'}])assert.equal(canRefreshSiblingPreview(before,changed),false);assert.equal(bulkFailureSolution('Prévia mudou').code,'revalidate');assert.equal(bulkFailureSolution('Prévia mudou',true).code,'verify_campaign');});
+test('rebase somente de outras variações; não modifica preço, custo, estoque ou alvo aprovado',()=>{const before={kind:'bulk_discount_v1',row:{sku:'37091',price:280.48,cost:169.99},effectiveModelId:'149556759966',existingPrice:null,action:'add',otherModels:[],stock:100,calc:{profit:15.05},discountId:'12'};const after={...before,action:'add',otherModels:[{model_id:149556759965,model_promotion_price:280.48}]};assert.equal(canRefreshSiblingPreview(before,after),true);for(const changed of [{...after,row:{...after.row,price:290}},{...after,stock:99},{...after,calc:{profit:14}},{...after,existingPrice:299},{...after,discountId:'13'},{...after,effectiveModelId:'0'}])assert.equal(canRefreshSiblingPreview(before,changed),false);assert.equal(bulkFailureSolution('Prévia mudou').code,'revalidate');assert.equal(bulkFailureSolution('Prévia mudou',true).code,'verify_campaign');});
+
+test('inclui uma variação ausente usando add, sem reenviar a cor existente',async()=>{
+ const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
+ const book=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status}]),'Importacao');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status}]),'Analise');
+ const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
+ const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
+ const id='12345',end=Math.floor(Date.now()/1000)+86400,other={model_id:777,model_promotion_price:201.99};
+ let writes=0,member={item_id:Number(r.itemId),purchase_limit:2,model_list:[{...other}]};
+ const call=async(cfg,x)=>{
+  if(x.path.endsWith('/get_discount_list'))return {response:{discount_list:x.body.discount_status==='upcoming'?[{discount_id:id,discount_name:'Natal'}]:[],more:false}};
+  if(x.path.endsWith('/get_model_list'))return {response:{model:[{model_id:Number(r.modelId),model_sku:r.sku,model_name:'Bege',gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]},{model_id:777,model_sku:'OTHER',model_name:'Azul'}]}};
+  if(x.path.endsWith('/get_discount'))return {response:{discount_id:id,status:'upcoming',end_time:end,discount_name:'Natal',more:false,item_list:[member]}};
+  if(x.path.endsWith('/add_discount_item')){writes++;assert.deepEqual(x.body.item_list,[{item_id:Number(r.itemId),purchase_limit:2,model_list:[{model_id:Number(r.modelId),model_promotion_price:r.price}]}]);member.model_list.push(...x.body.item_list[0].model_list);return {response:{count:1,error_list:[]}};}
+  throw Error('Rota inesperada '+x.path);
+ };
+ registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:true,item_sku:'PAI'}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:r.modelId}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
+ async function invoke(path,body){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body},res);return {code,data};}
+ const campaigns=await invoke('campaigns',{});assert.deepEqual(campaigns.data.campaigns,[{id,name:'Natal',status:'upcoming'}]);
+ const preview=await invoke('preview',{discountId:id,xlsx:encoded});assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(preview.data.results[0].row.modelId,r.modelId);assert.equal(preview.data.results[0].row.variation,'Bege');assert.equal(writes,0);assert.equal(preview.data.results[0].action,'add');
+ other.model_promotion_price=190.99;member.model_list[0]={...other};
+ const sent=await invoke('execute',{token:preview.data.results[0].token,confirm:true,feesConfirmed:true,marketConfirmed:true});assert.equal(sent.code,200,JSON.stringify(sent.data));assert.equal(sent.data.verified,true);assert.equal(sent.data.autoResolved,true);assert.equal(writes,1);
+});
+
+
+test('plano de inclusão só envia o modelo ausente e preserva limite de compra',()=>{const a={action:'add',effectiveModelId:'999',row:{itemId:'111',price:280.48},purchaseLimit:2,otherModels:[{model_id:777,model_promotion_price:280.48}]};assert.deepEqual(discountWritePlan(a),{path:'/api/v2/discount/add_discount_item',entry:{item_id:111,purchase_limit:2,model_list:[{model_id:999,model_promotion_price:280.48}]}});assert.throws(()=>discountWritePlan({...a,purchaseLimit:null}));assert.equal(bulkApiRejection({request_id:'test123',response:{error_list:[{fail_error:'discount.model_not_in_promotion',fail_message:'The model is not in this discount.',model_id:999}]}}).code,'discount.model_not_in_promotion');});
