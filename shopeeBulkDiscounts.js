@@ -6,6 +6,24 @@ const ident=v=>{const s=String(v??'').trim();if(!/^\d{1,16}$/.test(s)||!Number.i
 const str=v=>String(v??'').trim();
 const money=v=>{const n=Number(v);if(!Number.isFinite(n)||n<=0||n>100000)throw Error('Preço/custo inválido');return cents(n)/100;};
 const folded=v=>str(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+function safeImage(value){
+ try{const u=new URL(str(value));return u.protocol==='https:'&&!u.username&&!u.password?u.href.slice(0,1200):'';}catch{return '';}
+}
+export function bulkProductVisual(item,model=null,tierVariations=[]){
+ const parent=safeImage(item?.image?.image_url_list?.[0]||item?.image?.image_url);
+ let variant='';
+ if(model){
+  variant=safeImage(model.image?.image_url_list?.[0]||model.image?.image_url||model.image_url);
+  if(!variant&&Array.isArray(model.tier_index)&&Array.isArray(tierVariations)){
+   for(let i=0;i<model.tier_index.length;i++){
+    const option=tierVariations[i]?.option_list?.[model.tier_index[i]];
+    variant=safeImage(option?.image?.image_url||option?.image_url);
+    if(variant)break;
+   }
+  }
+ }
+ return {title:str(item?.item_name).slice(0,220),imageUrl:variant||parent,imageSource:variant?'variation':parent?'listing':'none',liveStock:stock(model||item)};
+}
 export function readBulkDiscountFile(base64){
  if(typeof base64!=='string'||base64.length>2000000||!/^[A-Za-z0-9+/]+={0,2}$/.test(base64))throw Error('Excel inválido ou acima de 1,5 MB.');
  const buf=Buffer.from(base64,'base64');if(buf[0]!==80||buf[1]!==75)throw Error('Use um arquivo XLSX.');
@@ -21,7 +39,7 @@ export function readBulkDiscountFile(base64){
   const d=details.filter(a=>str(a.SKU)===sku);if(d.length!==1)throw Error('Análise ausente ou duplicada: '+sku);
   const a=d[0],base=money(r.preco_atual),price=money(r.preco_promocional);
   if(price>=base)throw Error('Desconto inválido: '+sku);
-  return {sku,itemId,modelId,shopeeSku,base,price,cost:money(a.Custo),supplierEan:str(a['EAN WeDrop']),shopeeEan:str(a['EAN Shopee']),reference:money(a['Preço referência']),status:str(r.status_validacao),analysisStatus:str(a.Status),marketNote:str(a['Observação mercado']).slice(0,300)};
+  return {sku,itemId,modelId,shopeeSku,base,price,cost:money(a.Custo),supplierEan:str(a['EAN WeDrop']),shopeeEan:str(a['EAN Shopee']),reference:money(a['Preço referência']),status:str(r.status_validacao),analysisStatus:str(a.Status),marketNote:str(a['Observação mercado']).slice(0,300),title:str(a.Produto||a['Nome do produto']||r.titulo||r.produto).slice(0,220)};
  });
 }
 export function bulkPrice(row,settings){
@@ -61,18 +79,19 @@ export function registerBulkDiscountRoutes(app,deps){
   async function verify(ids){for(const id of ids){if(checked.has(id))continue;checked.add(id);
    let live;try{live=await shopeeLiveEditableItem(cfg,auth,id);}catch(e){unread=true;continue;}
    if(str(live.item_status).toUpperCase()!=='NORMAL')continue;
-   if(live.has_model===false&&str(live.item_sku)===sku)found.set(id+':0',{itemId:id,modelId:'0',shopeeSku:sku,variation:''});
+   if(live.has_model===false&&str(live.item_sku)===sku)found.set(id+':0',{itemId:id,modelId:'0',shopeeSku:sku,variation:'',...bulkProductVisual(live)});
    if(live.has_model===true){try{const reply=await callShopeeShopApi(cfg,{path:'/api/v2/product/get_model_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{item_id:Number(id)}});
     const models=reply.response?.model;if(!Array.isArray(models))throw Error('Modelos não retornados');
     for(const m of models){if(str(m.model_sku)===sku||(!str(m.model_sku)&&models.length===1&&str(live.item_sku)===sku)){
-     const modelId=ident(m.model_id);found.set(id+':'+modelId,{itemId:id,modelId,shopeeSku:sku,variation:str(m.model_name)});
+     const modelId=ident(m.model_id);found.set(id+':'+modelId,{itemId:id,modelId,shopeeSku:sku,variation:str(m.model_name),...bulkProductVisual(live,m,reply.response?.tier_variation||live.tier_variation)});
     }}
    }catch(e){unread=true;}}
   }}
   await verify(candidates);
   if(!found.size||cacheError){const lookup=await findLiveShopeeSku(cfg,auth,callShopeeShopApi,sku,{maxPages:12,maxModels:80});await verify((lookup.matches||[]).map(x=>ident(x.itemId)));}
   if(found.size!==1||unread)throw Error(found.size>1?'SKU duplicado em anúncios/variações ativos; conferir cadastro.':unread?'Não foi possível confirmar todos os vínculos candidatos.':'SKU não localizado com segurança na Shopee; sincronize o catálogo e as variações.');
-  return {...row,...found.values().next().value};
+  const {title,imageUrl,imageSource,liveStock,...identity}=found.values().next().value;
+  return {row:{...row,...identity},display:{title:title||row.title,imageUrl,imageSource,liveStock}};
  }
  async function inspect(ctx,row,discountId){
   const {cfg,auth}=ctx,settings=await shopeePricingPreferences(auth.shopId);
@@ -133,11 +152,12 @@ export function registerBulkDiscountRoutes(app,deps){
   try{
    const discountId=ident(req.body.discountId),rows=readBulkDiscountFile(req.body.xlsx),ctx=await getValidAuth(req),results=[];
    if(rows.length>25)throw Error('Use lotes de até 25 SKUs por conferência.');
-   for(const source of rows){let row=source;try{
-    row=await resolve(ctx,source);
+   for(const source of rows){let row=source,display={title:source.title||'',imageUrl:'',imageSource:'none',liveStock:null},calc=null;try{
+    calc=bulkPrice(row,await shopeePricingPreferences(ctx.auth.shopId));
+    const resolved=await resolve(ctx,source);row=resolved.row;display=resolved.display;
     const snapshot=await inspect(ctx,row,discountId);
-    results.push({row,calc:snapshot.calc,ready:true,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
-   }catch(e){results.push({row,ready:false,error:String(e.message||e).slice(0,350)});}}
+    results.push({row,display,calc:snapshot.calc,ready:true,action:snapshot.action,promotion:snapshot.promotionName,token:signDiscountPreview(snapshot,secret())});
+   }catch(e){results.push({row,display,calc,ready:false,error:String(e.message||e).slice(0,350)});}}
    res.json({ok:true,results});
   }catch(e){res.status(400).json({error:String(e.message||e).slice(0,350)});}
  });
@@ -150,7 +170,7 @@ export function registerBulkDiscountRoutes(app,deps){
    if(approved.kind!=='bulk_discount_v1')throw Error('Autorização inválida.');
    lock=[approved.shopId,approved.row.itemId,approved.discountId].join(':');if(locks.has(lock))throw Error('Alteração já em curso.');locks.add(lock);acquired=true;
    const resolved=await resolve(ctx,approved.row);
-   const fresh=await inspect(ctx,resolved,approved.discountId);
+   const fresh=await inspect(ctx,resolved.row,approved.discountId);
    const {expiresAt,nonce,...original}=approved;
    if(JSON.stringify(fresh)!==JSON.stringify(original))throw Error('Prévia mudou. Importe e valide novamente.');
    if(fresh.action==='already')return res.json({ok:true,verified:true,status:'already'});
