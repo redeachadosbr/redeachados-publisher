@@ -12,7 +12,7 @@ test('importa abas reais, ignora publicação automática e bloqueia IDs duplica
 test('integração simulada: ID padrão do Excel em anúncio sem variações, prévia e publicação conferida',async()=>{
  const {registerBulkDiscountRoutes}=await import('../shopeeBulkDiscounts.js');
  const book=XLSX.utils.book_new();
- XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:r.itemId,model_id:r.modelId,sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'}]),'Importacao');
+ XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{sku:r.sku,item_id:'',model_id:'',sku_shopee:r.shopeeSku,preco_atual:r.base,preco_promocional:r.price,status_validacao:r.status,publicar:'NAO'}]),'Importacao');
  XLSX.utils.book_append_sheet(book,XLSX.utils.json_to_sheet([{SKU:r.sku,Custo:r.cost,'EAN WeDrop':r.supplierEan,'EAN Shopee':r.shopeeEan,'Preço referência':r.reference,Status:r.status}]),'Analise');
  const encoded=XLSX.write(book,{type:'base64',bookType:'xlsx'});
  const handlers=new Map(),app={post:(path,...args)=>handlers.set(path,args.at(-1))};
@@ -23,10 +23,10 @@ test('integração simulada: ID padrão do Excel em anúncio sem variações, pr
   if(x.path.endsWith('/add_discount_item')){writes++;assert.deepEqual(x.body.item_list,[{item_id:Number(r.itemId),item_promotion_price:r.price,purchase_limit:0}]);member=x.body.item_list[0];return {response:{count:1,error_list:[]}};}
   throw Error('Rota inesperada '+x.path);
  };
- registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),secret:()=> 'testing_secret_not_production'});
+ registerBulkDiscountRoutes(app,{mustLogin:()=>{},requireWeDropAdmin:()=>{},verifiedSameOrigin:()=>true,getValidAuth:async()=>({cfg:{},auth:{shopId:'852701218',accessToken:'test'}}),callShopeeShopApi:call,shopeeLiveEditableItem:async()=>({item_status:'NORMAL',has_model:false,item_sku:r.shopeeSku,gtin_code:r.supplierEan,stock_info_v2:{summary_info:{total_available_stock:10}},price_info:[{original_price:r.base,currency:'BRL'}]}),shopeePricingPreferences:async()=>settings,shopeePricingSupplierCost:async()=>({supplierSku:r.sku,unitCost:r.cost}),readWeDropProduct:async()=>({supplier_sku:r.sku,imported_at:new Date().toISOString(),product_data:{rawAvailability:'Disponível',ean:r.supplierEan}}),findExactCatalogSku:async()=>[{itemId:r.itemId,modelId:'0'}],findLiveShopeeSku:async()=>({matches:[]}),secret:()=> 'testing_secret_not_production'});
  async function invoke(path,body){let code=200,data;const res={setHeader(){},status(n){code=n;return this;},json(x){data=x;return this;}};await handlers.get('/api/shopee/bulk-discounts/'+path)({body},res);return {code,data};}
  const preview=await invoke('preview',{discountId:id,xlsx:encoded});
- assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);
+ assert.equal(preview.code,200);assert.equal(preview.data.results[0].ready,true,JSON.stringify(preview.data));assert.equal(writes,0);assert.equal(preview.data.results[0].row.itemId,r.itemId);assert.equal(preview.data.results[0].row.modelId,'0');
  const token=preview.data.results[0].token;
  assert.equal((await invoke('execute',{token})).code,400);assert.equal(writes,0);
  const sent=await invoke('execute',{token,confirm:true,feesConfirmed:true,marketConfirmed:true});
