@@ -44,9 +44,11 @@ async function scan(all){
   if(!/^\d+$/.test(activeCampaign))throw Error('Informe o ID da campanha.');
   if(all){
    status('Atualizando custos WeDrop antes da análise...');
-   const refresh=await api('/refresh',{});
-   if(!refresh.refreshed)throw Error('Atualização WeDrop não confirmada: '+(refresh.reason||'verifique o catálogo e tente novamente.'));
-   log('WeDrop atualizado: '+refresh.sourceRows+' registros; '+refresh.changedCosts+' custos alterados (total do feed).');
+   try{
+    const refresh=await api('/refresh',{});
+    if(refresh.refreshed)log('WeDrop atualizado: '+refresh.sourceRows+' registros; '+refresh.changedCosts+' custos alterados (total do feed).');
+    else log('Atualização automática indisponível: '+(refresh.reason||'sem confirmação')+'. Usando catálogo cadastrado; custos com mais de 48 h serão bloqueados.');
+   }catch(e){log('Falha na atualização automática: '+e.message+'. Usando catálogo cadastrado, sujeito à validação de 48 h.');}
    status('Consultando IDs da promoção...');ids=(await api('/items',{discountId:activeCampaign})).itemIds;
   }
   if(!ids.length||ids.some(x=>!/^\d+$/.test(x)))throw Error('Informe IDs válidos.');
