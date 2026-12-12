@@ -89,7 +89,13 @@ export function registerMarginProtectionRoutes(app,d){
     if(info.currency&&str(info.currency).toUpperCase()!=='BRL')throw Error('Moeda diferente de BRL.');
     const original=Number(info.original_price??model.original_price);
     const [fact,link]=await Promise.all([readWeDropProduct(auth.shopId,{sku,itemId,modelId:p.modelId}),shopeePricingSupplierCost(auth.shopId,{sku,itemId,modelId:p.modelId})]);
-    if(!fact||fact.product_data?.conflict||!fresh(fact.imported_at)||!fresh(link.costUpdatedAt)||str(fact.supplier_sku)!==str(link.supplierSku))throw Error('Custo/vínculo WeDrop não confirmado ou catálogo com mais de 48 h.');
+    row.original=original;
+    if(!fact)throw Error('SKU sem ficha WeDrop cadastrada.');
+    if(fact.product_data?.conflict)throw Error('Ficha WeDrop com dados conflitantes.');
+    if(str(fact.supplier_sku)!==str(link?.supplierSku))throw Error('SKU da ficha diverge do vínculo de custo.');
+    row.cost=Number(link.unitCost);row.costAt=link.costUpdatedAt;row.sourceAt=fact.imported_at;
+    if(!fresh(fact.imported_at))throw Error('Ficha WeDrop desatualizada: '+str(fact.imported_at||'sem data'));
+    if(!fresh(link.costUpdatedAt))throw Error('Custo WeDrop desatualizado: '+str(link.costUpdatedAt||'sem data'));
     const ean=str(model.gtin_code||model.ean||model.gtin||(!hasModels?item.gtin_code:'')),supplierEan=str(fact.product_data?.ean);
     if(ean&&supplierEan&&ean!==supplierEan)throw Error('EAN divergente.');
     // Kits comerciais podem custar mais de uma unidade mesmo com SKU igual.
