@@ -6742,7 +6742,7 @@ async function refreshBulkSupplierCatalog(shopId){
  clearKitCatalogCache(shopId);clearKitStockCache(shopId);
  return {refreshed:true,sourceRows:result.sourceRows||0,changedCosts:result.changedCosts||0};
 }
-registerMarginProtectionRoutes(app,{mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
+registerMarginProtectionRoutes(app,{refreshSupplierCatalog:refreshBulkSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
 registerBulkDiscountRoutes(app,{saveWeDropManualStock,refreshSupplierCatalog:refreshBulkSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findExactCatalogSku,findLiveShopeeSku,secret:()=>envText('SESSION_SECRET'),locks:activeDiscountWrites});
 
 // Idle recovery only. Approved executions and checkpoint timers still wake immediately.
