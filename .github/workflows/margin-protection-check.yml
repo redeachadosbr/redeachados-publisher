@@ -1,0 +1,19 @@
+name: Margin protection checks
+on:
+  push:
+    branches: [protecao-margens-shopee]
+  pull_request:
+    branches: [shopee-service]
+permissions:
+  contents: read
+jobs:
+  margin-protection:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check server.js
+      - run: node --check public/margin-protection.js
+      - run: node --test tests/shopeeMarginProtection.test.js
