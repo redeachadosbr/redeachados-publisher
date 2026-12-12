@@ -59,7 +59,7 @@ export function protectionWritePlan({discountId,itemId,modelId,hasModels,memberP
  return {path:'/api/v2/discount/update_discount_item',body:{discount_id:id,item_list:[{item_id:item,...(hasModels?{model_list:expected.map(p=>({model_id:Number(p.modelId),model_promotion_price:p.price}))}:{item_promotion_price:proposed})}]},expected};
 }
 export function registerMarginProtectionRoutes(app,d){
- const {mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret,locks}=d;
+ const {refreshSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret,locks}=d;
  function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
  async function campaign(ctx,id){
   const data=await readDiscountPages(callShopeeShopApi,{...ctx,discountId:id});
@@ -114,6 +114,15 @@ export function registerMarginProtectionRoutes(app,d){
   return {kind:'margin_protection_v1',shopId:String(ctx.auth.shopId),discountId,itemId:report.itemId,modelId:row.modelId,action,
    hash:digest({row,prices:report.memberPrices,settings:report.settings,end:report.end,hasModels:report.hasModels})};
  }
+ app.post(ROOT+'/refresh',mustLogin,requireWeDropAdmin,async(req,res)=>{
+  if(!origin(req,res))return;
+  try{
+   const ctx=await getValidAuth(req);
+   if(typeof refreshSupplierCatalog!=='function')throw Error('Sincronização WeDrop indisponível.');
+   const result=await refreshSupplierCatalog(ctx.auth.shopId);
+   res.json({ok:true,refreshed:result.refreshed===true,sourceRows:result.sourceRows||0,changedCosts:result.changedCosts||0,reason:str(result.reason)});
+  }catch(e){res.status(400).json({error:cleanError(e)});}
+ });
  app.post(ROOT+'/items',mustLogin,requireWeDropAdmin,async(req,res)=>{
   if(!origin(req,res))return;
   try{const ctx=await getValidAuth(req),id=safeId(req.body?.discountId),data=await campaign(ctx,id);
