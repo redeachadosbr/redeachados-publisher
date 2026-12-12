@@ -86,6 +86,7 @@ async function execute(action){
 $('scan').onclick=()=>scan(false);$('scanAll').onclick=()=>scan(true);$('stop').onclick=()=>{stop=true;};
 $('selectUpdates').onclick=()=>{selected=new Set(rows.filter(r=>r.tokens?.update&&!r.done).map(key));render();};
 $('clear').onclick=()=>{selected.clear();render();};
+for(const id of ['campaign','ids','skus'])$(id).addEventListener('input',()=>{if(busy)return;rows=[];results=[];selected.clear();$('fees').checked=false;$('identity').checked=false;status('Filtro alterado. Execute nova análise.');render();});
 $('fees').onchange=controls;$('identity').onchange=controls;$('apply').onclick=()=>execute('update');$('remove').onclick=()=>execute('remove');
 $('export').onclick=()=>{const data={campaign:activeCampaign,exportedAt:new Date().toISOString(),rows:rows.map(({tokens,...r})=>r),results};const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='protecao-margens-'+activeCampaign+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 render();
