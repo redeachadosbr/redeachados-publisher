@@ -9,6 +9,14 @@ const safeId=(x,zero=false)=>{const s=str(x);if(!/^\d+$/.test(s)||!Number.isSafe
 const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const cleanError=e=>str(e?.message||e).replace(/(?:access_token|partner_key|sign)\s*[=:]\s*[^\s&,]+/gi,'[redigido]').slice(0,300);
 const fresh=x=>Number.isFinite(Date.parse(x))&&Date.parse(x)<=Date.now()+60000&&Date.now()-Date.parse(x)<=48*3600000;
+export async function retryProtectionRead(fn){
+ for(let i=0;;i++){
+  try{return await fn();}catch(e){
+   if(i>=2||!/timeout|aborted|error_server|try later|try late|fetch failed|HTTP (429|502|503|504)|ECONNRESET/i.test(str(e?.message||e)))throw e;
+   await new Promise(resolve=>setTimeout(resolve,1000*(2**i)));
+  }
+ }
+}
 function stock(x){
  const n=x?.stock_info_v2?.summary_info?.total_available_stock??x?.stock_info_v2?.total_available_stock;
  if(n!==undefined&&n!==null&&n!==''&&Number.isFinite(Number(n))&&Number(n)>=0)return Number(n);
@@ -62,20 +70,20 @@ export function registerMarginProtectionRoutes(app,d){
  const {refreshSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret,locks}=d;
  function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
  async function campaign(ctx,id){
-  const data=await readDiscountPages(callShopeeShopApi,{...ctx,discountId:id});
+  const data=await retryProtectionRead(()=>readDiscountPages(callShopeeShopApi,{...ctx,discountId:id}));
   if(!['ongoing','upcoming'].includes(str(data.record.status).toLowerCase())||Number(data.record.end_time)<=Date.now()/1000)throw Error('Promoção não está vigente.');
   return data;
  }
  async function inspect(ctx,discountId,itemId){
   const {cfg,auth}=ctx;
-  const [promo,item,rawSettings,kitLinks]=await Promise.all([campaign(ctx,discountId),shopeeLiveEditableItem(cfg,auth,itemId),shopeePricingPreferences(auth.shopId),findKitDraftsLinkedToItemId(auth.shopId,itemId)]);
+  const [promo,item,rawSettings,kitLinks]=await Promise.all([campaign(ctx,discountId),retryProtectionRead(()=>shopeeLiveEditableItem(cfg,auth,itemId)),shopeePricingPreferences(auth.shopId),findKitDraftsLinkedToItemId(auth.shopId,itemId)]);
   const settings=normalizeShopeePricingSettings(rawSettings);
   if(str(item.item_status).toUpperCase()!=='NORMAL'||typeof item.has_model!=='boolean')throw Error('Anúncio ativo/modelos não confirmados.');
   const hasModels=item.has_model;
   const member=promotionMember(promo.pages,itemId);
   if(!member)return {itemId,title:str(item.item_name),rows:[],message:'Anúncio fora desta promoção.'};
   const memberPrices=prices(member,hasModels);
-  const models=hasModels?(await callShopeeShopApi(cfg,{path:'/api/v2/product/get_model_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{item_id:Number(itemId)}})).response?.model:[item];
+  const models=hasModels?(await retryProtectionRead(async()=>{const result=await callShopeeShopApi(cfg,{path:'/api/v2/product/get_model_list',accessToken:auth.accessToken,shopId:auth.shopId,query:{item_id:Number(itemId)}});if(result?.error)throw Error(str(result.error)+' '+str(result.message));return result;})).response?.model:[item];
   if(!Array.isArray(models)||!models.length)throw Error('Modelos Shopee não confirmados.');
   const rows=[];
   for(const p of memberPrices){
@@ -100,6 +108,7 @@ export function registerMarginProtectionRoutes(app,d){
     if(ean&&supplierEan&&ean!==supplierEan){
      row.ean=ean;row.supplierEan=supplierEan;
      const validGtin=/^(\d{8}|\d{12,14})$/.test(supplierEan)&&[...supplierEan].reverse().reduce((sum,d,i)=>sum+Number(d)*(i%2?3:1),0)%10===0;
+     row.eanRepair=validGtin&&fact.matchedBy==='exact-sku'&&str(fact.supplier_sku)===sku&&!/\b(kit|combo|conjunto|pacote)\b/i.test(row.title);
      throw Error('EAN divergente: Shopee '+ean+' / WeDrop '+supplierEan+(validGtin?' — código fornecedor válido; confirmar identidade antes de corrigir.':' — código fornecedor inválido; revisão obrigatória.'));
     }
     // Kits comerciais podem custar mais de uma unidade mesmo com SKU igual.
@@ -117,7 +126,8 @@ export function registerMarginProtectionRoutes(app,d){
   if(!row)throw Error('Variação não localizada na campanha.');
   if(action==='update'&&row.status!=='correct')throw Error('Sem correção de desconto validada.');
   if(action==='remove'&&(!['correct','remove_only'].includes(row.status)||row.atBase?.margin<FLOOR||!(row.stock===0||row.status==='remove_only')))throw Error('Retirada não validada: preço original precisa proteger a margem.');
-  if(!['update','remove'].includes(action))throw Error('Ação inválida.');
+  if(action==='ean'&&!row.eanRepair)throw Error('EAN sem evidência suficiente para correção.');
+  if(!['update','remove','ean'].includes(action))throw Error('Ação inválida.');
   return row;
  }
  function snapshot(ctx,discountId,report,row,action){
@@ -145,7 +155,7 @@ export function registerMarginProtectionRoutes(app,d){
   try{const ctx=await getValidAuth(req),discountId=safeId(req.body?.discountId),itemId=safeId(req.body?.itemId);
    const report=await inspect(ctx,discountId,itemId);
    const rows=report.rows.map(row=>{
-    const tokens={};for(const action of ['update','remove']){try{planFor(report,row.modelId,action);tokens[action]=signDiscountPreview(snapshot(ctx,discountId,report,row,action),secret());}catch{}}
+    const tokens={};for(const action of ['update','remove','ean']){try{planFor(report,row.modelId,action);tokens[action]=signDiscountPreview(snapshot(ctx,discountId,report,row,action),secret());}catch{}}
     return {...row,tokens};
    });
    res.json({ok:true,itemId,title:report.title,rows,message:report.message,settings:report.settings});
@@ -163,6 +173,21 @@ export function registerMarginProtectionRoutes(app,d){
    const report=await inspect(ctx,approved.discountId,approved.itemId),row=planFor(report,approved.modelId,approved.action);
    if(snapshot(ctx,approved.discountId,report,row,approved.action).hash!==approved.hash)throw Error('Prévia mudou. Reanalise o anúncio antes de aplicar.');
    if(row.identityReview&&req.body?.identityConfirmed!==true)throw Error('Confirme a identidade e quantidade do produto antes da execução.');
+   if(approved.action==='ean'){
+    if(req.body?.identityConfirmed!==true)throw Error('Confirme identidade, embalagem e quantidade para corrigir EAN.');
+    const body=report.hasModels?{item_id:Number(approved.itemId),model:[{model_id:Number(approved.modelId),model_sku:row.sku,gtin_code:row.supplierEan}]}:{item_id:Number(approved.itemId),gtin_code:row.supplierEan};
+    attempted=true;
+    let issue='';
+    try{const result=await callShopeeShopApi(ctx.cfg,{path:report.hasModels?'/api/v2/product/update_model':'/api/v2/product/update_item',method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body});if(result?.error)issue=cleanError(result.error+' '+str(result.message));}catch(e){issue=cleanError(e);}
+    let confirmed=false;
+    for(let i=0;i<3;i++){
+     if(i)await new Promise(resolve=>setTimeout(resolve,1500*i));
+     try{const check=await inspect(ctx,approved.discountId,approved.itemId),actual=check.rows.find(x=>x.modelId===approved.modelId);if(actual?.sku===row.sku&&actual.ean===row.supplierEan&&actual.supplierEan===row.supplierEan){confirmed=true;break;}}catch(e){issue=issue||cleanError(e);}
+    }
+    const audit={itemId:approved.itemId,modelId:approved.modelId,sku:row.sku,action:'ean',oldEan:row.ean,newEan:row.supplierEan,verified:confirmed};
+    console.info('margin_protection_ean',JSON.stringify(audit));
+    return res.status(confirmed?200:409).json({ok:confirmed,verified:confirmed,uncertain:!confirmed,audit,message:confirmed?'EAN confirmado pela API. Reanalise a margem.':(issue||'EAN não confirmado; não repetir sem consultar.')});
+   }
    const plan=protectionWritePlan({...approved,hasModels:report.hasModels,memberPrices:report.memberPrices,proposed:row.proposed});
    if(approved.action==='update'&&cents(row.proposed)>=cents(row.original))throw Error('Preço promocional inválido.');
    attempted=true;
