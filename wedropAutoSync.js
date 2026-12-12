@@ -54,8 +54,10 @@ export async function importSupplierAutomatically(shopId,csv,{
   const hash=supplierCsvHash(csv);
   const old=await readWeDropCosts(shopId);
   const changes=changedSupplierCosts(prepared.costs,old);
+  // Every cost present in the validated incoming file was observed again,
+  // including unchanged prices. Refresh its verification timestamp.
   let saved={saved:0,totalReceived:0,updatedExisting:0,preservedExisting:0};
-  if(changes.length)saved=await saveWeDropCosts(shopId,changes,{
+  if(prepared.costs.length)saved=await saveWeDropCosts(shopId,prepared.costs,{
     overwrite:true,sourceFile:sourceName
   });
   const productFactsSaved=await saveWeDropProducts(shopId,prepared.products,{sourceFile:sourceName,sourceHash:hash});
