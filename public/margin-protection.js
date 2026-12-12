@@ -28,8 +28,8 @@ function render(){
  for(const r of rows){
   const tr=document.createElement('tr'),sel=td(tr,'');const input=document.createElement('input');input.type='checkbox';input.checked=selected.has(key(r));input.disabled=busy||r.done||!Object.keys(r.tokens||{}).length;input.setAttribute('aria-label','Selecionar '+(r.sku||r.itemId));input.onchange=()=>{if(input.checked)selected.add(key(r));else selected.delete(key(r));controls();};sel.append(input);
   const p=td(tr,r.title||r.sku||'Anúncio');small(p,[r.sku,r.variation,'Item '+r.itemId,'Modelo '+r.modelId].filter(Boolean).join(' · '));
-  td(tr,r.stock??'—');td(tr,brl(r.cost),'price');td(tr,brl(r.original),'price');td(tr,brl(r.current),'price');td(tr,brl(r.proposed),'price');
-  const m=td(tr,pct(r.before?.margin)+' → '+pct(r.after?.margin),'price');if(r.atBase)small(m,'Sem desconto: '+pct(r.atBase.margin));
+  td(tr,r.stock??'—');td(tr,brl(r.cost),'price');td(tr,brl(r.original),'price');td(tr,brl(r.done&&r.status==='correct'&&r.appliedAction==='update'?r.proposed:r.current),'price');td(tr,brl(r.proposed),'price');
+  const m=td(tr,pct(r.done&&r.appliedAction==='update'?r.after?.margin:r.before?.margin)+' → '+pct(r.after?.margin),'price');if(r.atBase)small(m,'Sem desconto: '+pct(r.atBase.margin));
   const out=td(tr,r.done?'Confirmado':labels[r.status]||r.status,r.done||r.status==='maintain'?'good':r.status==='correct'?'warning':'bad');
   if(r.reason)small(out,r.reason);if(r.tokens?.remove)small(out,'Retirada permitida na prévia');if(r.identityReview)small(out,'Conferir identidade e quantidade');if(r.failure)small(out,r.failure);
   tbody.append(tr);
@@ -42,7 +42,13 @@ async function scan(all){
  try{
   activeCampaign=$('campaign').value.trim();let ids=split($('ids').value),skus=all?[]:split($('skus').value).map(s=>s.toUpperCase());
   if(!/^\d+$/.test(activeCampaign))throw Error('Informe o ID da campanha.');
-  if(all){status('Consultando IDs da promoção...');ids=(await api('/items',{discountId:activeCampaign})).itemIds;}
+  if(all){
+   status('Atualizando custos WeDrop antes da análise...');
+   const refresh=await api('/refresh',{});
+   if(!refresh.refreshed)throw Error('Atualização WeDrop não confirmada: '+(refresh.reason||'verifique o catálogo e tente novamente.'));
+   log('WeDrop atualizado: '+refresh.sourceRows+' registros; '+refresh.changedCosts+' custos alterados (total do feed).');
+   status('Consultando IDs da promoção...');ids=(await api('/items',{discountId:activeCampaign})).itemIds;
+  }
   if(!ids.length||ids.some(x=>!/^\d+$/.test(x)))throw Error('Informe IDs válidos.');
   $('progress').max=ids.length;$('progress').value=0;
   for(let i=0;i<ids.length&&!stop;i++){
@@ -76,7 +82,7 @@ async function execute(action){
     if(!row||comparable({...row,settings:fresh.settings})!==comparable(r)||!row.tokens?.[action])throw Error('A prévia mudou. Reanalise antes de aplicar.');
     const out=await api('/execute',{token:row.tokens[action],confirm:true,feesConfirmed:true,identityConfirmed:true});
     if(!out.verified)throw Error('Envio sem confirmação.');
-    r.done=true;results.push(out.audit);selected.delete(key(r));log(r.sku+' · '+out.message);
+    r.done=true;r.appliedAction=action;results.push(out.audit);selected.delete(key(r));log(r.sku+' · '+out.message);
    }catch(e){r.failure=e.message;results.push({itemId:r.itemId,modelId:r.modelId,sku:r.sku,action,verified:false,error:e.message,uncertain:!!e.uncertain});log(r.sku+' · '+e.message);status('Lote interrompido. Confira a promoção antes de tentar novamente.');stop=true;break;}
    $('progress').value=i+1;render();
   }
