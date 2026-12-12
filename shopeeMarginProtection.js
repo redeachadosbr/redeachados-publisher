@@ -97,7 +97,11 @@ export function registerMarginProtectionRoutes(app,d){
     if(!fresh(fact.imported_at))throw Error('Ficha WeDrop desatualizada: '+str(fact.imported_at||'sem data'));
     if(!fresh(link.costUpdatedAt))throw Error('Custo WeDrop desatualizado: '+str(link.costUpdatedAt||'sem data'));
     const ean=str(model.gtin_code||model.ean||model.gtin||(!hasModels?item.gtin_code:'')),supplierEan=str(fact.product_data?.ean);
-    if(ean&&supplierEan&&ean!==supplierEan)throw Error('EAN divergente.');
+    if(ean&&supplierEan&&ean!==supplierEan){
+     row.ean=ean;row.supplierEan=supplierEan;
+     const validGtin=/^(\d{8}|\d{12,14})$/.test(supplierEan)&&[...supplierEan].reverse().reduce((sum,d,i)=>sum+Number(d)*(i%2?3:1),0)%10===0;
+     throw Error('EAN divergente: Shopee '+ean+' / WeDrop '+supplierEan+(validGtin?' — código fornecedor válido; confirmar identidade antes de corrigir.':' — código fornecedor inválido; revisão obrigatória.'));
+    }
     // Kits comerciais podem custar mais de uma unidade mesmo com SKU igual.
     // Exigir conferência explícita do modelo e da quantidade antes da execução.
     const identityReview=!ean||!supplierEan||/\b(kit|combo|conjunto|pacote)\b/i.test(row.title);
