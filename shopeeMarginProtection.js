@@ -147,15 +147,28 @@ export function registerMarginProtectionRoutes(app,d){
    const plan=protectionWritePlan({...approved,hasModels:report.hasModels,memberPrices:report.memberPrices,proposed:row.proposed});
    if(approved.action==='update'&&cents(row.proposed)>=cents(row.original))throw Error('Preço promocional inválido.');
    attempted=true;
-   const result=await callShopeeShopApi(ctx.cfg,{path:plan.path,method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body:plan.body});
-   const errors=result?.response?.error_list;
-   if(result?.error||!Array.isArray(errors)||errors.length)throw Error(str(errors?.[0]?.fail_message||errors?.[0]?.fail_error||result?.error||'Resposta de escrita não confirmada.'));
-   const data=await campaign(ctx,approved.discountId);
-   const after=prices(promotionMember(data.pages,approved.itemId),report.hasModels);
-   const verified=JSON.stringify(after)===JSON.stringify(plan.expected);
-   const audit={time:new Date().toISOString(),shopId:approved.shopId,itemId:approved.itemId,modelId:approved.modelId,sku:row.sku,discountId:approved.discountId,action:approved.action,oldPrice:row.current,newPrice:approved.action==='remove'?null:row.proposed,original:row.original,cost:row.cost,verified,requestId:str(result.request_id)};
+   let result,writeIssue='';
+   try{
+    result=await callShopeeShopApi(ctx.cfg,{path:plan.path,method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body:plan.body});
+    const errors=result?.response?.error_list;
+    if(result?.error||(Array.isArray(errors)&&errors.length))writeIssue=cleanError(errors?.[0]?.fail_message||errors?.[0]?.fail_error||result?.error);
+   }catch(e){writeIssue=cleanError(e);}
+   // A missing error_list is not proof of failure. Reconcile the actual campaign
+   // even after a transport error; never repeat a write automatically.
+   let verified=false;
+   for(let attempt=0;attempt<3;attempt++){
+    if(attempt)await new Promise(resolve=>setTimeout(resolve,750*attempt));
+    try{
+     const data=await campaign(ctx,approved.discountId);
+     const after=prices(promotionMember(data.pages,approved.itemId),report.hasModels);
+     verified=JSON.stringify(after)===JSON.stringify(plan.expected);
+     if(verified)break;
+    }catch(e){writeIssue=writeIssue||cleanError(e);}
+   }
+   if(!verified)console.warn('margin_protection_unconfirmed',JSON.stringify({itemId:approved.itemId,modelId:approved.modelId,requestId:str(result?.request_id),writeIssue:writeIssue||'Estado esperado não localizado após leitura'}));
+   const audit={time:new Date().toISOString(),shopId:approved.shopId,itemId:approved.itemId,modelId:approved.modelId,sku:row.sku,discountId:approved.discountId,action:approved.action,oldPrice:row.current,newPrice:approved.action==='remove'?null:row.proposed,original:row.original,cost:row.cost,verified,requestId:str(result?.request_id)};
    console.info('margin_protection',JSON.stringify(audit));
-   res.status(verified?200:409).json({ok:verified,verified,uncertain:!verified,audit,message:verified?'Alteração confirmada pela leitura da promoção.':'Resposta sem confirmação integral. Pare e confira a campanha; não repita.'});
+   res.status(verified?200:409).json({ok:verified,verified,uncertain:!verified,audit,message:verified?'Alteração confirmada pela leitura da promoção.':(writeIssue||'Resposta sem confirmação integral. Pare e confira a campanha; não repita.')});
   }catch(e){res.status(409).json({ok:false,uncertain:attempted,error:cleanError(e),message:attempted?'Envio não confirmado. Confira novamente antes de qualquer tentativa.':'Nenhuma alteração enviada.'});}
   finally{if(locked)locks.delete(key);}
  });
