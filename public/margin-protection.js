@@ -12,6 +12,13 @@ async function api(path,body){
  let data;try{data=await r.json();}catch{throw Error('Resposta inválida. Verifique sua sessão no Manager.');}
  if(!r.ok||!data.ok){const e=Error(data.error||data.message||'Falha na API');e.uncertain=data.uncertain===true;throw e;}return data;
 }
+// Separate approval for EAN repairs; never include them in discount batches.
+const eanSelect=document.createElement('button'),eanApply=document.createElement('button');
+eanSelect.textContent='Selecionar EANs corrigíveis';eanSelect.className='secondary';
+eanApply.textContent='Corrigir EANs via API';eanApply.className='secondary';
+$('selectUpdates').after(eanSelect);$('apply').after(eanApply);
+eanSelect.onclick=()=>{selected=new Set(rows.filter(r=>r.tokens?.ean&&!r.done).map(key));render();};
+eanApply.onclick=()=>execute('ean');
 function controls(){
  for(const id of ['scan','scanAll','campaign','ids','skus'])$(id).disabled=busy;
  $('stop').disabled=!busy;$('selectUpdates').disabled=busy||!rows.some(r=>r.tokens?.update&&!r.done);$('clear').disabled=busy||!selected.size;
@@ -20,6 +27,7 @@ function controls(){
  const ok=!busy&&$('fees').checked&&$('identity').checked;
  $('apply').disabled=!ok||!picked.length||picked.some(r=>!r.tokens?.update);
  $('remove').disabled=!ok||!picked.length||picked.some(r=>!r.tokens?.remove);
+ eanSelect.disabled=busy||!rows.some(r=>r.tokens?.ean&&!r.done);eanApply.disabled=!ok||!picked.length||picked.some(r=>!r.tokens?.ean);
 }
 function td(tr,value,cls){const cell=document.createElement('td');cell.textContent=value??'—';if(cls)cell.className=cls;tr.append(cell);return cell;}
 function small(cell,value){const s=document.createElement('small');s.textContent=value;cell.append(s);}
@@ -31,7 +39,7 @@ function render(){
   td(tr,r.stock??'—');td(tr,brl(r.cost),'price');td(tr,brl(r.original),'price');td(tr,brl(r.done&&r.status==='correct'&&r.appliedAction==='update'?r.proposed:r.current),'price');td(tr,brl(r.proposed),'price');
   const m=td(tr,pct(r.done&&r.appliedAction==='update'?r.after?.margin:r.before?.margin)+' → '+pct(r.after?.margin),'price');if(r.atBase)small(m,'Sem desconto: '+pct(r.atBase.margin));
   const out=td(tr,r.done?'Confirmado':labels[r.status]||r.status,r.done||r.status==='maintain'?'good':r.status==='correct'?'warning':'bad');
-  if(r.reason)small(out,r.reason);if(r.tokens?.remove)small(out,'Retirada permitida na prévia');if(r.identityReview)small(out,'Conferir identidade e quantidade');if(r.failure)small(out,r.failure);
+  if(r.reason)small(out,r.reason);if(r.tokens?.ean)small(out,'EAN corrigível via API após confirmar identidade e quantidade.');if(r.tokens?.remove)small(out,'Retirada permitida na prévia');if(r.identityReview)small(out,'Conferir identidade e quantidade');if(r.failure)small(out,r.failure);
   tbody.append(tr);
  }
  $('total').textContent=rows.length;$('maintain').textContent=rows.filter(r=>r.status==='maintain').length;$('correct').textContent=rows.filter(r=>r.status==='correct'&&!r.done).length;$('blocked').textContent=rows.filter(r=>!['maintain','correct'].includes(r.status)&&!r.done).length;$('verified').textContent=results.filter(r=>r.verified).length;controls();
@@ -56,7 +64,7 @@ async function scan(all){
   for(let i=0;i<ids.length&&!stop;i++){
    const id=ids[i];status('Consultando anúncio '+(i+1)+'/'+ids.length+' · '+id);
    try{
-    const d=await api('/inspect',{discountId:activeCampaign,itemId:id});
+    let d;for(let attempt=0;;attempt++){try{d=await api('/inspect',{discountId:activeCampaign,itemId:id});break;}catch(e){if(stop||attempt>=2||!/timeout|aborted|error_server|resposta inválida|failed to fetch|try late/i.test(e.message))throw e;await new Promise(resolve=>setTimeout(resolve,1000*(2**attempt)));}}
     const settings=d.settings||null;if(settings)$('feesDetail').textContent=JSON.stringify(settings,null,2);
     const found=d.rows.filter(r=>!skus.length||skus.includes(String(r.sku||'').toUpperCase())).map(r=>({...r,settings}));
     if(!found.length)rows.push({itemId:id,modelId:'—',title:d.title,status:'blocked',reason:d.message||'Nenhum SKU selecionado confirmado nesta promoção.'});else rows.push(...found);
@@ -71,7 +79,7 @@ function comparable(r){const {tokens,settings,done,failure,...rest}=r;return JSO
 async function execute(action){
  if(busy)return;const picked=rows.filter(r=>selected.has(key(r))&&!r.done);
  if(!$('fees').checked||!$('identity').checked||!picked.length||picked.some(r=>!r.tokens?.[action]))return;
- if(!confirm(action==='remove'?'Retirar '+picked.length+' variações desta promoção? O preço cheio e o estoque serão preservados.':'Reduzir descontos de '+picked.length+' variações selecionadas?'))return;
+ if(!confirm(action==='ean'?'Corrigir EAN de '+picked.length+' variações? Confirme que produto, embalagem e quantidade correspondem exatamente à WeDrop.':action==='remove'?'Retirar '+picked.length+' variações desta promoção? O preço cheio e o estoque serão preservados.':'Reduzir descontos de '+picked.length+' variações selecionadas?'))return;
  busy=true;stop=false;render();$('progress').max=picked.length;$('progress').value=0;
  try{
   for(let i=0;i<picked.length&&!stop;i++){
@@ -84,7 +92,12 @@ async function execute(action){
     if(!row||comparable({...row,settings:fresh.settings})!==comparable(r)||!row.tokens?.[action])throw Error('A prévia mudou. Reanalise antes de aplicar.');
     const out=await api('/execute',{token:row.tokens[action],confirm:true,feesConfirmed:true,identityConfirmed:true});
     if(!out.verified)throw Error('Envio sem confirmação.');
-    r.done=true;r.appliedAction=action;results.push(out.audit);selected.delete(key(r));log(r.sku+' · '+out.message);
+    results.push(out.audit);selected.delete(key(r));log(r.sku+' · '+out.message);
+    if(action==='ean'){
+     // Reload the row and require separate approval for any discount change.
+     try{const next=await api('/inspect',{discountId:activeCampaign,itemId:r.itemId});const current=next.rows.find(x=>key(x)===key(r));if(!current)throw Error('Variação não localizada');rows[rows.indexOf(r)]={...current,settings:next.settings};}
+     catch(e){r.tokens={};r.failure='EAN confirmado; reanalise a margem: '+e.message;}
+    }else{r.done=true;r.appliedAction=action;}
    }catch(e){r.failure=e.message;results.push({itemId:r.itemId,modelId:r.modelId,sku:r.sku,action,verified:false,error:e.message,uncertain:!!e.uncertain});log(r.sku+' · '+e.message);status('Lote interrompido. Confira a promoção antes de tentar novamente.');stop=true;break;}
    $('progress').value=i+1;render();
   }
