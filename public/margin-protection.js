@@ -110,7 +110,8 @@ async function scan(all,force=false){
   status((stop?'Análise interrompida.':'Análise finalizada.')+' '+savedCount+'/'+ids.length+' anúncios salvos no banco. '+(ids.length-savedCount)+' ainda precisam de consulta.');render();
  }catch(e){status(e.message);}finally{busy=false;render();}
 }
-function comparable(r){const {tokens,settings,done,failure,...rest}=r;return JSON.stringify({rest,settings});}
+function stableJson(value){return JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);}
+function comparable(r){const {tokens,settings,done,failure,...rest}=r;return stableJson({rest,settings});}
 async function execute(action){
  if(busy)return;const picked=rows.filter(r=>selected.has(key(r))&&!r.done);
  if(!$('fees').checked||!$('identity').checked||!picked.length||picked.some(r=>!r.tokens?.[action]))return;

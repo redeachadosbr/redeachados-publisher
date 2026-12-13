@@ -34,10 +34,11 @@ export async function listMarginCheckpoints(shop,discount){
   if(offset>=9900)throw Error('Limite de histórico excedido; nenhuma análise descartada.');
  }
 }
+function stableJson(value){return JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);}
 export function checkpointUsable(record,settings,now=Date.now()){
  const r=record?.report,at=Date.parse(record?.analyzed_at);
  if(record?.invalidated||!r||!Array.isArray(r.rows)||!Number.isFinite(at)||at>now||now-at>24*3600000||!(Number(r.end)>now/1000))return false;
- if(!r.settings||JSON.stringify(r.settings)!==JSON.stringify(settings))return false;
+ if(!r.settings||stableJson(r.settings)!==stableJson(settings))return false;
  return r.rows.every(row=>{
   if(row.status==='blocked'&&/timeout|aborted|error_server|try late|fetch failed|ECONNRESET|HTTP (429|502|503|504)|desatualizad/i.test(String(row.reason)))return false;
   return ['costAt','sourceAt'].every(k=>!row[k]||(Number.isFinite(Date.parse(row[k]))&&now-Date.parse(row[k])<=48*3600000&&Date.parse(row[k])<=now+60000));

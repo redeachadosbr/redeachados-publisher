@@ -13,3 +13,5 @@ test('stale supplier cost and transient failure are not reused',()=>{
  for(const row of [{status:'maintain',costAt:new Date(now-49*3600000).toISOString()},{status:'blocked',reason:'timeout'}])
  assert.equal(checkpointUsable({...record,report:{...record.report,rows:[row]}},settings,now),false);
 });
+
+test('JSONB key order does not invalidate equivalent settings',()=>assert.equal(checkpointUsable({...record,report:{...record.report,settings:{b:2,a:1}}},{a:1,b:2},now),true));
