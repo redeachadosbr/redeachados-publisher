@@ -69,6 +69,7 @@ export function protectionWritePlan({discountId,itemId,modelId,hasModels,memberP
 }
 export function registerMarginProtectionRoutes(app,d){
  const {refreshSupplierCatalog,mustLogin,requireWeDropAdmin,verifiedSameOrigin,getValidAuth,callShopeeShopApi,shopeeLiveEditableItem,shopeePricingPreferences,shopeePricingSupplierCost,readWeDropProduct,findKitDraftsLinkedToItemId,secret,locks}=d;
+ const checkpointStore=d.checkpointStore||{save:saveMarginCheckpoint,list:listMarginCheckpoints,invalidate:invalidateMarginCheckpoint};
  function origin(req,res){res.setHeader('Cache-Control','no-store');if(!verifiedSameOrigin(req)){res.status(403).json({error:'Origem não autorizada.'});return false;}return true;}
  async function campaign(ctx,id){
   const data=await retryProtectionRead(()=>readDiscountPages(callShopeeShopApi,{...ctx,discountId:id}));
@@ -156,7 +157,7 @@ export function registerMarginProtectionRoutes(app,d){
   if(!origin(req,res))return;
   try{
    const ctx=await getValidAuth(req),discountId=safeId(req.body?.discountId);
-   const [records,rawSettings]=await Promise.all([listMarginCheckpoints(ctx.auth.shopId,discountId),shopeePricingPreferences(ctx.auth.shopId)]);
+   const [records,rawSettings]=await Promise.all([checkpointStore.list(ctx.auth.shopId,discountId),shopeePricingPreferences(ctx.auth.shopId)]);
    const settings=normalizeShopeePricingSettings(rawSettings);
    res.json({ok:true,records:records.map(record=>{
     const report=record.report,usable=checkpointUsable(record,settings);
@@ -177,7 +178,7 @@ export function registerMarginProtectionRoutes(app,d){
     return {...row,tokens};
    });
    let saved=false,saveError='';
-   if(req.body?.checkpoint===true){try{await saveMarginCheckpoint(ctx.auth.shopId,discountId,report);saved=true;}catch(e){saveError=cleanError(e);}}
+   if(req.body?.checkpoint===true){try{await checkpointStore.save(ctx.auth.shopId,discountId,report);saved=true;}catch(e){saveError=cleanError(e);}}
    res.json({ok:true,itemId,title:report.title,rows,message:report.message,settings:report.settings,saved,saveError});
   }catch(e){res.status(400).json({error:cleanError(e)});}
  });
@@ -196,7 +197,7 @@ export function registerMarginProtectionRoutes(app,d){
    if(approved.action==='ean'){
     if(req.body?.identityConfirmed!==true)throw Error('Confirme identidade, embalagem e quantidade para corrigir EAN.');
     const body=report.hasModels?{item_id:Number(approved.itemId),model:[{model_id:Number(approved.modelId),model_sku:row.sku,gtin_code:row.supplierEan}]}:{item_id:Number(approved.itemId),gtin_code:row.supplierEan};
-    await invalidateMarginCheckpoint(ctx.auth.shopId,approved.discountId,approved.itemId);
+    await checkpointStore.invalidate(ctx.auth.shopId,approved.discountId,approved.itemId);
     attempted=true;
     let issue='';
     try{const result=await callShopeeShopApi(ctx.cfg,{path:report.hasModels?'/api/v2/product/update_model':'/api/v2/product/update_item',method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body});if(result?.error)issue=cleanError(result.error+' '+str(result.message));}catch(e){issue=cleanError(e);}
@@ -211,7 +212,7 @@ export function registerMarginProtectionRoutes(app,d){
    }
    const plan=protectionWritePlan({...approved,hasModels:report.hasModels,memberPrices:report.memberPrices,proposed:row.proposed});
    if(approved.action==='update'&&cents(row.proposed)>=cents(row.original))throw Error('Preço promocional inválido.');
-   await invalidateMarginCheckpoint(ctx.auth.shopId,approved.discountId,approved.itemId);
+   await checkpointStore.invalidate(ctx.auth.shopId,approved.discountId,approved.itemId);
    attempted=true;
    let result,writeIssue='';
    try{
