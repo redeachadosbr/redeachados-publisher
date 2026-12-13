@@ -33,7 +33,7 @@ test('non-variation discount only uses item price, not model_id',()=>{
  assert.deepEqual(a.body,{discount_id:123,item_list:[{item_id:456,item_promotion_price:22}]});
 });
 function fixture(){
- const routes=new Map(),app={post:(path,...fns)=>routes.set(path,fns.at(-1))},writes=[];
+ const routes=new Map(),app={post:(path,...fns)=>routes.set(path,fns.at(-1))},writes=[],checkpoints=new Map();
  let member={item_id:456,model_list:[{model_id:789,model_promotion_price:20},{model_id:790,model_promotion_price:25}]};
  const model=(id,sku)=>({model_id:id,model_sku:sku,model_name:sku,gtin_code:'123',price_info:[{original_price:60,currency:'BRL'}],stock_info_v2:{summary_info:{total_available_stock:0}}});
  const timestamp=new Date().toISOString();
@@ -43,6 +43,7 @@ function fixture(){
   readWeDropProduct:async(_,x)=>({supplier_sku:x.sku,imported_at:timestamp,product_data:{ean:'123'}}),
   shopeePricingSupplierCost:async(_,x)=>({supplierSku:x.sku,unitCost:x.sku==='A'?22:5,costUpdatedAt:timestamp}),
   secret:()=> 'test-secret-strong',locks:new Set(),
+  checkpointStore:{save:async(shop,discount,report)=>{checkpoints.set(report.itemId,{item_id:report.itemId,report,analyzed_at:new Date().toISOString(),invalidated:false});},list:async()=>[...checkpoints.values()],invalidate:async(shop,discount,item)=>{if(checkpoints.has(item))checkpoints.get(item).invalidated=true;}},
   callShopeeShopApi:async(_,q)=>{
    if(q.path.endsWith('/get_discount'))return {response:{discount_id:123,status:'ongoing',end_time:Math.floor(Date.now()/1000)+86400,more:false,item_list:member?[member]:[]}};
    if(q.path.endsWith('/get_model_list'))return {response:{model:[model(789,'A'),model(790,'B')]}};
@@ -74,3 +75,5 @@ test('separate removal action for stock zero preserves the other model',async()=
  assert.equal(ok.code,200);assert.equal(ok.data.verified,true);
  assert.deepEqual(writes[0].body,{discount_id:123,item_id:456,model_id:789});
 });
+
+test('saved inspection is restored without marketplace writes and becomes stale after approved update',async()=>{const {call,writes}=fixture();const p=await call('/inspect',{discountId:'123',itemId:'456',checkpoint:true});assert.equal(p.data.saved,true);const restored=await call('/checkpoints',{discountId:'123'});assert.equal(restored.data.records.length,1);assert.equal(restored.data.records[0].usable,true);assert.equal(restored.data.records[0].report.rows[0].tokens.update,true);assert.equal(writes.length,0);const result=await call('/execute',{token:p.data.rows[0].tokens.update,confirm:true,feesConfirmed:true,identityConfirmed:true});assert.equal(result.code,200);const after=await call('/checkpoints',{discountId:'123'});assert.equal(after.data.records[0].usable,false);assert.deepEqual(after.data.records[0].report.rows[0].tokens,{});});
