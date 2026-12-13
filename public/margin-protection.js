@@ -1,6 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id),root='/api/shopee/margin-protection';
 let rows=[],results=[],selected=new Set(),busy=false,stop=false,activeCampaign='';
+let savedCount=0,checkedCount=0;
 const key=r=>r.itemId+':'+r.modelId;
 const brl=n=>Number.isFinite(n)?n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'}):'—';
 const pct=n=>Number.isFinite(n)?n.toFixed(2).replace('.',',')+'%':'—';
@@ -20,7 +21,7 @@ $('selectUpdates').after(eanSelect);$('apply').after(eanApply);
 eanSelect.onclick=()=>{selected=new Set(rows.filter(r=>r.tokens?.ean&&!r.done).map(key));render();};
 eanApply.onclick=()=>execute('ean');
 function controls(){
- for(const id of ['scan','scanAll','campaign','ids','skus'])$(id).disabled=busy;
+ for(const id of ['scan','scanAll','restore','newScan','campaign','ids','skus'])$(id).disabled=busy;
  $('stop').disabled=!busy;$('selectUpdates').disabled=busy||!rows.some(r=>r.tokens?.update&&!r.done);$('clear').disabled=busy||!selected.size;
  $('export').disabled=busy||!rows.length;
  const picked=rows.filter(r=>selected.has(key(r))&&!r.done);
@@ -45,34 +46,68 @@ function render(){
  $('total').textContent=rows.length;$('maintain').textContent=rows.filter(r=>r.status==='maintain').length;$('correct').textContent=rows.filter(r=>r.status==='correct'&&!r.done).length;$('blocked').textContent=rows.filter(r=>!['maintain','correct'].includes(r.status)&&!r.done).length;$('verified').textContent=results.filter(r=>r.verified).length;controls();
 }
 const split=s=>[...new Set(s.trim().split(/[\s,;]+/).filter(Boolean))];
-async function scan(all){
- if(busy)return;busy=true;stop=false;rows=[];results=[];selected.clear();$('fees').checked=false;$('identity').checked=false;$('log').textContent='';$('feesDetail').textContent='Ainda não consultadas.';render();
+function resetView(){
+ rows=[];results=[];selected.clear();$('fees').checked=false;$('identity').checked=false;$('log').textContent='';$('feesDetail').textContent='Ainda não consultadas.';savedCount=0;checkedCount=0;render();
+}
+function showReport(d,id,skus=[],historical=false){
+ if(d.settings)$('feesDetail').textContent=JSON.stringify(d.settings,null,2);
+ const found=(d.rows||[]).filter(r=>!skus.length||skus.includes(String(r.sku||'').toUpperCase())).map(r=>({...r,settings:d.settings,...(historical?{tokens:{},failure:'Análise anterior: atualizar este anúncio antes de aplicar.'}:{})}));
+ if(!found.length)rows.push({itemId:id,modelId:'—',title:d.title,status:'blocked',reason:d.message||'Nenhum SKU selecionado confirmado nesta promoção.'});else rows.push(...found);
+}
+async function restore(){
+ if(busy)return;busy=true;stop=false;resetView();activeCampaign=$('campaign').value.trim();
+ try{
+  if(!/^\d+$/.test(activeCampaign))throw Error('Informe o ID da campanha.');
+  status('Recuperando análise salva no banco...');
+  const data=await api('/checkpoints',{discountId:activeCampaign});
+  const records=data.records||[];
+  for(const entry of records)showReport(entry.report,entry.itemId,[],!entry.usable);
+  savedCount=records.length;checkedCount=records.filter(x=>x.usable).length;
+  $('progress').max=Math.max(1,savedCount);$('progress').value=savedCount;
+  status(savedCount?'Recuperados '+savedCount+' anúncios salvos · '+checkedCount+' reutilizáveis · '+(savedCount-checkedCount)+' precisam atualizar. Clique em Continuar análise para consultar apenas os pendentes.':'Não há análise salva para esta promoção. Clique em Continuar análise.');
+ }catch(e){status('Não foi possível recuperar: '+e.message);}finally{busy=false;render();}
+}
+async function scan(all,force=false){
+ if(busy)return;
+ if(force&&!confirm('Reconsultar todos os anúncios? A análise anterior permanece salva até cada nova consulta ser concluída.'))return;
+ busy=true;stop=false;resetView();
  try{
   activeCampaign=$('campaign').value.trim();let ids=split($('ids').value),skus=all?[]:split($('skus').value).map(s=>s.toUpperCase());
   if(!/^\d+$/.test(activeCampaign))throw Error('Informe o ID da campanha.');
+  status('Recuperando progresso salvo...');
+  const data=await api('/checkpoints',{discountId:activeCampaign});
+  const saved=new Map((data.records||[]).map(x=>[String(x.itemId),x]));
   if(all){
-   status('Atualizando custos WeDrop antes da análise...');
-   try{
-    const refresh=await api('/refresh',{});
-    if(refresh.refreshed)log('WeDrop atualizado: '+refresh.sourceRows+' registros; '+refresh.changedCosts+' custos alterados (total do feed).');
-    else log('Atualização automática indisponível: '+(refresh.reason||'sem confirmação')+'. Usando catálogo cadastrado; custos com mais de 48 h serão bloqueados.');
-   }catch(e){log('Falha na atualização automática: '+e.message+'. Usando catálogo cadastrado, sujeito à validação de 48 h.');}
-   status('Consultando IDs da promoção...');ids=(await api('/items',{discountId:activeCampaign})).itemIds;
+   if(force||![...saved.values()].some(x=>x.usable)){
+    status('Atualizando custos WeDrop antes da análise...');
+    try{
+     const refresh=await api('/refresh',{});
+     if(refresh.refreshed)log('WeDrop atualizado: '+refresh.sourceRows+' registros; '+refresh.changedCosts+' custos alterados (total do feed).');
+     else log('Atualização automática indisponível: '+(refresh.reason||'sem confirmação')+'. Custos com mais de 48 h serão bloqueados.');
+    }catch(e){log('Falha na atualização automática: '+e.message);}
+   }
+   status('Consultando IDs da promoção...');ids=(await api('/items',{discountId:activeCampaign})).itemIds.map(String);
   }
   if(!ids.length||ids.some(x=>!/^\d+$/.test(x)))throw Error('Informe IDs válidos.');
   $('progress').max=ids.length;$('progress').value=0;
-  for(let i=0;i<ids.length&&!stop;i++){
-   const id=ids[i];status('Consultando anúncio '+(i+1)+'/'+ids.length+' · '+id);
+  const reuse=force?[]:ids.filter(id=>saved.get(id)?.usable);
+  for(const id of reuse)showReport(saved.get(id).report,id,skus);
+  savedCount=reuse.length;checkedCount=reuse.length;
+  $('progress').value=checkedCount;render();
+  const pending=force?ids:ids.filter(id=>!saved.get(id)?.usable);
+  log('Recuperados '+reuse.length+' anúncios · '+pending.length+' pendentes de consulta.');
+  for(const id of pending){
+   if(stop)break;
+   status('Consultando anúncio '+(checkedCount+1)+'/'+ids.length+' · '+id+' · '+savedCount+' salvos no banco');
    try{
-    let d;for(let attempt=0;;attempt++){try{d=await api('/inspect',{discountId:activeCampaign,itemId:id});break;}catch(e){if(stop||attempt>=2||!/timeout|aborted|error_server|resposta inválida|failed to fetch|try late/i.test(e.message))throw e;await new Promise(resolve=>setTimeout(resolve,1000*(2**attempt)));}}
-    const settings=d.settings||null;if(settings)$('feesDetail').textContent=JSON.stringify(settings,null,2);
-    const found=d.rows.filter(r=>!skus.length||skus.includes(String(r.sku||'').toUpperCase())).map(r=>({...r,settings}));
-    if(!found.length)rows.push({itemId:id,modelId:'—',title:d.title,status:'blocked',reason:d.message||'Nenhum SKU selecionado confirmado nesta promoção.'});else rows.push(...found);
-   }catch(e){rows.push({itemId:id,modelId:'—',status:'blocked',reason:e.message});}
-   $('progress').value=i+1;render();
+    let d;for(let attempt=0;;attempt++){try{d=await api('/inspect',{discountId:activeCampaign,itemId:id,checkpoint:true});break;}catch(e){if(stop||attempt>=2||!/timeout|aborted|error_server|resposta inválida|failed to fetch|try late/i.test(e.message))throw e;await new Promise(resolve=>setTimeout(resolve,1000*(2**attempt)));}}
+    showReport(d,id,skus);
+    if(d.saved)savedCount++;else{log('Resultado exibido, mas não salvo: '+(d.saveError||'sem confirmação')+'. Exporte antes de fechar.');stop=true;}
+   }catch(e){rows.push({itemId:id,modelId:'—',status:'blocked',reason:e.message});log(id+' · consulta não salva: '+e.message);}
+   checkedCount++;$('progress').value=checkedCount;render();
   }
-  if(skus.length){const seen=new Set(rows.map(r=>String(r.sku||'').toUpperCase()));for(const sku of skus)if(!seen.has(sku))rows.push({itemId:'—',modelId:sku,sku,status:'blocked',reason:'SKU não localizado na campanha consultada.'});}
-  status(stop?'Análise interrompida. Resultado parcial.':'Análise finalizada. Confira as taxas e selecione as alterações desejadas.');render();
+  if(!stop&&skus.length){const seen=new Set(rows.map(r=>String(r.sku||'').toUpperCase()));for(const sku of skus)if(!seen.has(sku))rows.push({itemId:'—',modelId:sku,sku,status:'blocked',reason:'SKU não localizado na campanha consultada.'});}
+  status((stop?'Análise interrompida.':'Análise finalizada.')+' '+savedCount+'/'+ids.length+' anúncios salvos no banco. '+(ids.length-savedCount)+' ainda precisam de consulta.');render();
  }catch(e){status(e.message);}finally{busy=false;render();}
 }
 function comparable(r){const {tokens,settings,done,failure,...rest}=r;return JSON.stringify({rest,settings});}
@@ -104,10 +139,11 @@ async function execute(action){
   if(!stop)status('Lote finalizado. As alterações confirmadas aparecem na tabela.');else if(!$('status').textContent.includes('interrompido'))status('Lote interrompido pelo usuário.');
  }finally{busy=false;render();}
 }
-$('scan').onclick=()=>scan(false);$('scanAll').onclick=()=>scan(true);$('stop').onclick=()=>{stop=true;};
+$('scan').onclick=()=>scan(false);$('scanAll').onclick=()=>scan(true);$('restore').onclick=restore;$('newScan').onclick=()=>scan(true,true);$('stop').onclick=()=>{stop=true;};
 $('selectUpdates').onclick=()=>{selected=new Set(rows.filter(r=>r.tokens?.update&&!r.done).map(key));render();};
 $('clear').onclick=()=>{selected.clear();render();};
-for(const id of ['campaign','ids','skus'])$(id).addEventListener('input',()=>{if(busy)return;rows=[];results=[];selected.clear();$('fees').checked=false;$('identity').checked=false;status('Filtro alterado. Execute nova análise.');render();});
+for(const id of ['campaign','ids','skus'])$(id).addEventListener('input',()=>{if(busy)return;rows=[];results=[];selected.clear();$('fees').checked=false;$('identity').checked=false;status('Filtro alterado. Recupere ou continue a análise salva; o histórico permanece no banco.');render();});
 $('fees').onchange=controls;$('identity').onchange=controls;$('apply').onclick=()=>execute('update');$('remove').onclick=()=>execute('remove');
 $('export').onclick=()=>{const data={campaign:activeCampaign,exportedAt:new Date().toISOString(),rows:rows.map(({tokens,...r})=>r),results};const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.href=url;a.download='protecao-margens-'+activeCampaign+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 render();
+restore();

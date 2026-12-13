@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {saveMarginCheckpoint,listMarginCheckpoints,invalidateMarginCheckpoint,checkpointUsable} from './shopeeMarginAnalysisStore.js';
 import {calculateShopeeSale,normalizeShopeePricingSettings} from './shopeePricing.js';
 import {readDiscountPages,promotionMember,signDiscountPreview,verifyDiscountPreview} from './shopeeDiscountPublish.js';
 
@@ -150,6 +151,23 @@ export function registerMarginProtectionRoutes(app,d){
    res.json({ok:true,itemIds,name:str(data.record.discount_name)});
   }catch(e){res.status(400).json({error:cleanError(e)});}
  });
+ // Saved previews are informational; all writes still require a fresh inspection and signed token.
+ app.post(ROOT+'/checkpoints',mustLogin,requireWeDropAdmin,async(req,res)=>{
+  if(!origin(req,res))return;
+  try{
+   const ctx=await getValidAuth(req),discountId=safeId(req.body?.discountId);
+   const [records,rawSettings]=await Promise.all([listMarginCheckpoints(ctx.auth.shopId,discountId),shopeePricingPreferences(ctx.auth.shopId)]);
+   const settings=normalizeShopeePricingSettings(rawSettings);
+   res.json({ok:true,records:records.map(record=>{
+    const report=record.report,usable=checkpointUsable(record,settings);
+    const rows=(report.rows||[]).map(row=>{
+     const tokens={};if(usable)for(const action of ['update','remove','ean']){try{planFor(report,row.modelId,action);tokens[action]=true;}catch{}}
+     return {...row,tokens};
+    });
+    return {itemId:String(record.item_id),analyzedAt:record.analyzed_at,usable,report:{itemId:String(record.item_id),title:report.title,rows,message:report.message,settings:report.settings}};
+   })});
+  }catch(e){res.status(400).json({error:cleanError(e)});}
+ });
  app.post(ROOT+'/inspect',mustLogin,requireWeDropAdmin,async(req,res)=>{
   if(!origin(req,res))return;
   try{const ctx=await getValidAuth(req),discountId=safeId(req.body?.discountId),itemId=safeId(req.body?.itemId);
@@ -158,7 +176,9 @@ export function registerMarginProtectionRoutes(app,d){
     const tokens={};for(const action of ['update','remove','ean']){try{planFor(report,row.modelId,action);tokens[action]=signDiscountPreview(snapshot(ctx,discountId,report,row,action),secret());}catch{}}
     return {...row,tokens};
    });
-   res.json({ok:true,itemId,title:report.title,rows,message:report.message,settings:report.settings});
+   let saved=false,saveError='';
+   if(req.body?.checkpoint===true){try{await saveMarginCheckpoint(ctx.auth.shopId,discountId,report);saved=true;}catch(e){saveError=cleanError(e);}}
+   res.json({ok:true,itemId,title:report.title,rows,message:report.message,settings:report.settings,saved,saveError});
   }catch(e){res.status(400).json({error:cleanError(e)});}
  });
  app.post(ROOT+'/execute',mustLogin,requireWeDropAdmin,async(req,res)=>{
@@ -176,6 +196,7 @@ export function registerMarginProtectionRoutes(app,d){
    if(approved.action==='ean'){
     if(req.body?.identityConfirmed!==true)throw Error('Confirme identidade, embalagem e quantidade para corrigir EAN.');
     const body=report.hasModels?{item_id:Number(approved.itemId),model:[{model_id:Number(approved.modelId),model_sku:row.sku,gtin_code:row.supplierEan}]}:{item_id:Number(approved.itemId),gtin_code:row.supplierEan};
+    await invalidateMarginCheckpoint(ctx.auth.shopId,approved.discountId,approved.itemId);
     attempted=true;
     let issue='';
     try{const result=await callShopeeShopApi(ctx.cfg,{path:report.hasModels?'/api/v2/product/update_model':'/api/v2/product/update_item',method:'POST',accessToken:ctx.auth.accessToken,shopId:ctx.auth.shopId,body});if(result?.error)issue=cleanError(result.error+' '+str(result.message));}catch(e){issue=cleanError(e);}
@@ -190,6 +211,7 @@ export function registerMarginProtectionRoutes(app,d){
    }
    const plan=protectionWritePlan({...approved,hasModels:report.hasModels,memberPrices:report.memberPrices,proposed:row.proposed});
    if(approved.action==='update'&&cents(row.proposed)>=cents(row.original))throw Error('Preço promocional inválido.');
+   await invalidateMarginCheckpoint(ctx.auth.shopId,approved.discountId,approved.itemId);
    attempted=true;
    let result,writeIssue='';
    try{
